@@ -65,6 +65,33 @@ class ConfirmScreen(ModalScreen[bool]):
         self.dismiss(value)
 
 
+class ChoiceScreen(ModalScreen[str | None]):
+    """Like ConfirmScreen, but with several answers, each on its own key. Esc cancels."""
+
+    BINDINGS = [Binding("escape", "pick(None)", "キャンセル")]
+
+    def __init__(self, title: str, body: RenderableType, question: str, choices: list[tuple[str, str, str]]) -> None:
+        # choices: (key, label, value)
+        super().__init__()
+        self._title, self._body, self._question, self._choices = title, body, question, choices
+        for key, _label, value in choices:
+            self._bindings.bind(key, f"pick({value!r})", show=False)
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="dialog", classes="panel") as v:
+            v.border_title = self._title
+            with VerticalScroll(id="dialog-body"):
+                yield Static(self._body)
+            line = Text(self._question + "\n")
+            for key, label, _ in self._choices:
+                line.append(f"[{key}]", "bold #7aa2f7").append(f" {label}   ")
+            line.append("[Esc]", "bold red").append(" キャンセル")
+            yield Label(line)
+
+    def action_pick(self, value: str | None) -> None:
+        self.dismiss(value)
+
+
 class InitScreen(ModalScreen[dict | None]):
     """First-run setup when the directory has no fern.toml."""
 
@@ -125,6 +152,7 @@ HELP_SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
         ("/check", "更新を確認"),
         ("/pin /unpin <mod>", "バージョン固定 / 解除"),
         ("/toggle <mod>", "有効 / 無効 (.disabled)"),
+        ("/migrate <ver> [loader]", "Minecraft バージョン / ローダーを切り替え (Mod も入れ替え)"),
         ("/scan", "mods フォルダの未登録 jar を識別して取り込む"),
         ("/sync", "fern.toml にあって手元にない jar を取得"),
         ("/cf-key <KEY>", "CurseForge API キーを設定"),

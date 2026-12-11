@@ -18,12 +18,12 @@ from textual.widgets.option_list import Option
 
 from fern import __version__
 from fern.config import Config
-from fern.core import Change, Fern, FernError, Plan, init_environment
+from fern.core import Change, Fern, FernError, MigrationPlan, Plan, init_environment
 from fern.manifest import InstalledMod, Manifest, ManifestError, find_manifest
 from fern.models import CURSEFORGE, MODRINTH, SOURCE_SHORT, Project, human_count, human_size
 from fern.sources import SourceError, make_client
 from fern.sources.modrinth import Modrinth
-from fern.tui.screens import ConfirmScreen, HelpScreen, InitScreen, plan_renderable
+from fern.tui.screens import ChoiceScreen, ConfirmScreen, HelpScreen, InitScreen, plan_renderable
 
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 SRC_STYLE = {MODRINTH: "bold green", CURSEFORGE: "bold #f16436"}
@@ -38,6 +38,7 @@ COMMANDS: list[tuple[str, str, bool]] = [
     ("pin", "バージョンを固定", True),
     ("unpin", "固定を解除", True),
     ("toggle", "有効 / 無効を切り替え", True),
+    ("migrate", "Minecraft バージョン / ローダーを切り替え (<version> [loader])", True),
     ("scan", "mods フォルダの未登録 jar を取り込む", False),
     ("sync", "不足している jar をダウンロード", False),
     ("cf-key", "CurseForge API キーを設定", True),
@@ -155,7 +156,7 @@ class FernApp(App):
         installed = self.query_one("#installed", DataTable)
         installed.border_title = "¹ installed"
         for label, key, width in (("", "state", 1), ("Mod", "name", None), ("バージョン", "version", None),
-                                  ("src", "src", 3), ("", "flags", None)):
+                                  ("src", "src", 3), ("", "flags", 11)):
             installed.add_column(label, key=key, width=width)
         results = self.query_one("#results", DataTable)
         results.border_title = "² search"
@@ -507,6 +508,11 @@ class FernApp(App):
                 for a in args:
                     self._safe(lambda a=a: self.fern.toggle(a), f"切り替え: {a}")
                 self.refresh_installed()
+            case "migrate" | "minecraft" | "mc":
+                if not args or len(args) > 2:
+                    self.log_line("[yellow]使い方:[/] /migrate <Minecraft バージョン> [fabric|forge|neoforge|quilt]")
+                else:
+                    self.do_migrate(args[0], args[1].lower() if len(args) > 1 else None)
             case "scan":
                 self.do_scan()
             case "sync":
@@ -673,6 +679,69 @@ class FernApp(App):
                         self.log_line(f"[red]-[/] {m.name} [dim](依存)[/]")
         self.refresh_installed()
         self.refresh_results()
+
+    @work(group="ops")
+    async def do_migrate(self, minecraft: str, loader: str | None) -> None:
+        if not self.fern:
+            return
+        from fern.models import LOADERS
+
+        if loader and loader not in LOADERS:
+            self.log_line(f"[yellow]![/] 不明なローダー: {loader}  [dim]({' / '.join(LOADERS)})[/]")
+            return
+        async with self.op_lock:
+            target = f"{minecraft} / {loader or self.fern.loader}"
+            token = self._busy_start(f"{target} への切り替えを計画中")
+            try:
+                mp = await self.fern.plan_migration(minecraft, loader)
+            except (SourceError, FernError) as e:
+                self.log_line(f"[red]✗[/] {e}")
+                return
+            finally:
+                self._busy_end(token)
+            choices = [("y", "切り替える", "disable")]
+            if mp.unavailable:
+                choices = [("y", "切り替える (非対応は無効化)", "disable"),
+                           ("r", "非対応は削除", "remove"),
+                           ("k", "非対応はそのまま", "keep")]
+            answer = await self.push_screen_wait(
+                ChoiceScreen(f"⇄ migrate · {self.fern.mc} / {self.fern.loader} → {mp.minecraft} / {mp.loader}",
+                             self._migration_renderable(mp), "環境を切り替えますか?", choices)
+            )
+            if answer is None:
+                self.log_line("[dim]キャンセルしました[/]")
+                return
+            token = self._busy_start(f"{target} に切り替え中")
+            try:
+                res = await self.fern.migrate(mp, answer, self._progress)
+            finally:
+                self._busy_end(token)
+        for e in res.errors:
+            self.log_line(f"[red]✗[/] {e}")
+        if res.rolled_back:
+            self.log_line("[yellow]![/] 失敗したため元の状態に戻しました。環境は切り替わっていません")
+        else:
+            for m in res.disabled:
+                self.log_line(f"[dim]○ {m.name} を無効化しました[/]")
+            for m in res.removed:
+                self.log_line(f"[red]-[/] {m.name}")
+            self.log_line(f"[green]✓[/] [b]{mp.minecraft} / {mp.loader}[/] に切り替えました [dim](元のファイル: {res.backup})[/]")
+        self.updates.clear()
+        self.results = []
+        self.refresh_results()
+        self.refresh_installed()
+
+    def _migration_renderable(self, mp: MigrationPlan):
+        from rich.console import Group
+
+        parts = [plan_renderable(mp.plan)] if (mp.plan.changes or mp.plan.problems) else []
+        if mp.unchanged:
+            parts.append(Text(f"\n= そのまま使える: {', '.join(m.name for m in mp.unchanged)}", "dim"))
+        if mp.unavailable:
+            parts.append(Text(f"\n✗ {mp.minecraft} / {mp.loader} 用のファイルがない Mod:", "bold red"))
+            parts += [Text.assemble(("  - ", "red"), m.name, (f"  {m.version}", "dim")) for m in mp.unavailable]
+        parts.append(Text("\n置き換える jar と fern.toml は .fern/backups/ に保存され、失敗時は自動で元に戻します", "dim"))
+        return Group(*parts)
 
     @work(group="ops")
     async def do_scan(self) -> None:

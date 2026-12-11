@@ -95,7 +95,7 @@ DataTable > .datatable--header {
     padding: 0 1;
 }
 
-ConfirmScreen, InitScreen, HelpScreen {
+ConfirmScreen, ChoiceScreen, InitScreen, HelpScreen {
     align: center middle;
     background: $background 60%;
 }

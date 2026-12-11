@@ -13,7 +13,7 @@ from rich.table import Table
 
 from fern import __version__
 from fern.config import Config, config_path
-from fern.core import Fern, FernError, Plan, init_environment
+from fern.core import UNAVAILABLE_ACTIONS, Fern, FernError, MigrationPlan, Plan, init_environment
 from fern.manifest import MANIFEST_NAME, Manifest, ManifestError, find_manifest
 from fern.models import CURSEFORGE, LOADERS, MODRINTH, SOURCE_SHORT, human_count, human_size
 from fern.sources import SourceError
@@ -66,6 +66,22 @@ async def _apply(fern: Fern, plan: Plan, yes: bool) -> int:
     for e in errors:
         err.print(f"[red]✗[/] {e}")
     return 1 if errors else 0
+
+
+UNAVAILABLE_LABEL = {"disable": "無効化", "remove": "削除", "keep": "そのまま残す"}
+
+
+def _print_migration(mp: MigrationPlan, current: Manifest, unavailable: str) -> None:
+    console.print(
+        f"[bold]{current.minecraft}[/] / {current.loader}  →  [bold cyan]{mp.minecraft}[/] / [magenta]{mp.loader}[/]\n"
+    )
+    _print_plan(mp.plan)
+    if mp.unchanged:
+        console.print(f"[dim]= そのまま使える Mod: {', '.join(m.name for m in mp.unchanged)}[/]")
+    if mp.unavailable:
+        console.print(f"[red]✗[/] {mp.minecraft} / {mp.loader} 用のファイルがない Mod ([bold]{UNAVAILABLE_LABEL[unavailable]}[/]):")
+        for m in mp.unavailable:
+            console.print(f"    [red]-[/] {m.name} [dim]{m.version}[/]")
 
 
 async def run(args: argparse.Namespace) -> int:
@@ -142,6 +158,26 @@ async def run(args: argparse.Namespace) -> int:
                     console.print("[green]✓[/] すべて最新です")
                 return 0
             return await _apply(fern, plan, args.yes)
+
+        if cmd == "migrate":
+            mp = await fern.plan_migration(args.minecraft, args.loader)
+            _print_migration(mp, manifest, args.unavailable)
+            n = len(mp.plan.changes)
+            if not args.yes and not Confirm.ask(f"{n} 件を入れ替えて環境を切り替えますか?", default=True):
+                return 1
+            res = await fern.migrate(mp, args.unavailable, lambda m: console.print(f"  [dim]{m}[/]"))
+            for e in res.errors:
+                err.print(f"[red]✗[/] {e}")
+            if res.rolled_back:
+                err.print("[yellow]![/] 失敗したため元の状態に戻しました。環境は切り替わっていません")
+                return 1
+            for m in res.disabled:
+                console.print(f"[dim]○ {m.name} を無効化しました[/]")
+            for m in res.removed:
+                console.print(f"[red]-[/] {m.name}")
+            console.print(f"[green]✓[/] {mp.minecraft} / {mp.loader} に切り替えました")
+            console.print(f"[dim]元の jar と fern.toml: {res.backup}[/]")
+            return 0
 
         if cmd == "remove":
             for k in args.mods:
@@ -227,6 +263,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     for name, desc in (("pin", "バージョンを固定"), ("unpin", "固定を解除"), ("toggle", "有効/無効を切り替え")):
         sub.add_parser(name, help=desc).add_argument("mods", nargs="+")
+
+    s = sub.add_parser("migrate", help="Minecraft バージョン / ローダーを切り替え (Mod も入れ替え)")
+    s.add_argument("minecraft", help="切り替え先の Minecraft バージョン")
+    s.add_argument("-l", "--loader", choices=LOADERS, help="ローダーも切り替える")
+    s.add_argument(
+        "-u", "--unavailable", choices=UNAVAILABLE_ACTIONS, default="disable",
+        help="切り替え先に対応ファイルがない Mod の扱い (既定: disable)",
+    )
+    s.add_argument("-y", "--yes", action="store_true")
 
     sub.add_parser("scan", help="mods フォルダ内の未登録 jar を識別して取り込む")
     sub.add_parser("sync", help="fern.toml にあって手元にないファイルをダウンロード")

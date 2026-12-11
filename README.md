@@ -5,6 +5,7 @@
 - **Mod ソース**: Modrinth を優先し、見つからないときや対応ファイルがないときだけ CurseForge を使います
 - **依存関係**: 必須の依存 Mod を自動で追加し、不要になった依存は削除時に提案します
 - **更新**: 一括チェックと更新。バージョンの固定 (pin) もできます。ダウングレードはしません
+- **バージョン切り替え**: Minecraft のバージョンやローダーを後から変更できます。Mod は切り替え先に合うファイルに入れ替わり、失敗したら自動で元に戻ります
 - **既存環境の取り込み**: `mods/` にある jar を、SHA-1 (Modrinth) と fingerprint (CurseForge) で識別します
 - **共有**: `fern.toml` を配れば、`fern sync` で同じ環境を再現できます
 - 対応ローダー: Fabric / Forge / NeoForge / Quilt（Quilt 環境では Fabric 用 Mod も対象になります）
@@ -55,10 +56,21 @@ fern update -y                     # すべて更新
 fern remove iris
 fern pin sodium | fern unpin sodium
 fern toggle lithium                # *.jar.disabled にして無効化
+fern migrate 1.20.1                # Minecraft バージョンを切り替え (Mod も入れ替え)
+fern migrate 1.21.1 -l neoforge -u remove   # ローダーも変更。非対応 Mod は削除
 fern scan                          # mods/ の未登録 jar を取り込む
 fern sync                          # fern.toml にあって手元にない jar を取得
 fern -C path/to/instance list      # 別のディレクトリを対象にする
 ```
+
+## バージョンの切り替え
+
+`fern migrate <version> [-l loader]`（TUI では `/migrate <version> [loader]`）を実行すると、次のように切り替わります。
+
+1. すべての Mod について、切り替え先のバージョン・ローダーに合う最新ファイルを探します（Modrinth に無ければ CurseForge）。古いバージョンへ戻す場合も入れ替えます
+2. 入れ替える Mod、そのまま使える Mod、対応ファイルがない Mod を一覧で確認できます
+3. 対応ファイルがない Mod は、無効化（既定）・削除・そのまま残す、から選べます（`-u disable|remove|keep`）
+4. 置き換える前の jar と `fern.toml` を `.fern/backups/<日時>-<元のバージョン>/` に保存します。ダウンロードに失敗した場合は自動で元の状態に戻します
 
 ## CurseForge
 

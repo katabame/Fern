@@ -9,6 +9,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import re
+import shutil
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -19,7 +21,7 @@ from fern.config import Config
 from fern.hashing import curseforge_fingerprint, sha1_file
 from fern.manifest import MANIFEST_NAME, InstalledMod, Manifest
 from fern.models import CURSEFORGE, MODRINTH, ModFile, Project
-from fern.sources import SourceError, make_client
+from fern.sources import SourceError, compatible_loaders, make_client
 from fern.sources.curseforge import CurseForge
 from fern.sources.modrinth import Modrinth
 
@@ -62,6 +64,27 @@ class Plan:
 
     def __bool__(self) -> bool:
         return bool(self.changes)
+
+
+@dataclass
+class MigrationPlan:
+    minecraft: str
+    loader: str
+    plan: Plan = field(default_factory=Plan)
+    unchanged: list[InstalledMod] = field(default_factory=list)  # current file already works on the target
+    unavailable: list[InstalledMod] = field(default_factory=list)  # no file for the target anywhere
+
+
+@dataclass
+class MigrationResult:
+    errors: list[str] = field(default_factory=list)
+    backup: Path | None = None
+    rolled_back: bool = False
+    disabled: list[InstalledMod] = field(default_factory=list)
+    removed: list[InstalledMod] = field(default_factory=list)
+
+
+UNAVAILABLE_ACTIONS = ("disable", "remove", "keep")
 
 
 @dataclass
@@ -195,12 +218,16 @@ class Fern:
 
     # --------------------------------------------------------------- versions
 
-    async def pick_file(self, project: Project) -> ModFile | None:
+    async def pick_file(
+        self, project: Project, minecraft: str | None = None, loader: str | None = None
+    ) -> ModFile | None:
+        """Newest file for the environment (or the given target), preferring releases."""
+        mc, ld = minecraft or self.mc, loader or self.loader
         async with self._sem:
             if project.source == MODRINTH:
-                files = await self.mr.list_files(project.id, self.mc, self.loader)
+                files = await self.mr.list_files(project.id, mc, ld)
             else:
-                files = await self.cf.list_files(project.id, self.mc, self.loader)
+                files = await self.cf.list_files(project.id, mc, ld)
         if not files:
             return None
         if not self.config.allow_prerelease:
@@ -209,13 +236,16 @@ class Fern:
                 return releases[0]
         return files[0]
 
-    async def _curseforge_alternative(self, project: Project) -> Project | None:
+    async def _curseforge_alternative(
+        self, project: Project, minecraft: str | None = None, loader: str | None = None
+    ) -> Project | None:
         if not self.cf.available:
             return None
         try:
             if p := await self.cf.get_project(project.slug):
                 return p
-            return _exact(project.name, await self.cf.search(project.name, self.mc, self.loader, 5))
+            hits = await self.cf.search(project.name, minecraft or self.mc, loader or self.loader, 5)
+            return _exact(project.name, hits)
         except SourceError:
             return None
 
@@ -256,7 +286,8 @@ class Fern:
         slug = _norm(project.slug)
         return next((m for m in self.manifest.mods if _norm(m.slug) == slug), None)
 
-    async def _expand_dependencies(self, plan: Plan) -> None:
+    async def _expand_dependencies(self, plan: Plan, minecraft: str | None = None, loader: str | None = None) -> None:
+        mc, ld = minecraft or self.mc, loader or self.loader
         queue = list(plan.changes)
         while queue:
             change = queue.pop(0)
@@ -282,11 +313,11 @@ class Fern:
                     if planned:
                         change.depends_on.append(planned.project.id)
                         continue
-                    if dep_file is None or self.mc not in dep_file.game_versions:
-                        dep_file = await self.pick_file(project)
+                    if dep_file is None or mc not in dep_file.game_versions or not set(compatible_loaders(ld)) & set(dep_file.loaders):
+                        dep_file = await self.pick_file(project, mc, ld)
                     if dep_file is None:
                         plan.problems.append(
-                            f"{change.project.name} の依存 {project.name} に {self.mc} / {self.loader} 対応ファイルがありません"
+                            f"{change.project.name} の依存 {project.name} に {mc} / {ld} 対応ファイルがありません"
                         )
                         continue
                     dep_file.project = project
@@ -346,8 +377,11 @@ class Fern:
 
     # ------------------------------------------------------------------ execute
 
-    async def execute(self, plan: Plan, progress: Progress | None = None) -> list[str]:
-        """Download and apply a plan. Returns error messages (empty on full success)."""
+    async def execute(self, plan: Plan, progress: Progress | None = None, backup: Path | None = None) -> list[str]:
+        """Download and apply a plan. Returns error messages (empty on full success).
+
+        With ``backup``, replaced jars are moved there instead of being deleted.
+        """
         say = progress or (lambda _msg: None)
         mods_path = self.manifest.mods_path
         mods_path.mkdir(parents=True, exist_ok=True)
@@ -356,6 +390,10 @@ class Fern:
 
         async def apply(change: Change) -> None:
             f = change.file
+            old = change.old
+            if backup and old and (mods_path / old.disk_name).exists():
+                # move it aside first: the new file may have the same name
+                shutil.move(mods_path / old.disk_name, backup / old.disk_name)
             async with dl_sem:
                 say(f"↓ {change.project.name} {f.version}")
                 try:
@@ -363,7 +401,6 @@ class Fern:
                 except FernError as e:
                     errors.append(f"{change.project.name}: {e}")
                     return
-            old = change.old
             disabled = bool(old and old.disabled)
             if old:
                 old_path = mods_path / old.disk_name
@@ -372,7 +409,7 @@ class Fern:
                 self.manifest.mods.remove(old)
             if disabled:
                 (mods_path / f.filename).rename(mods_path / (f.filename + ".disabled"))
-            depends_on = sorted(set(change.depends_on) | (set(old.depends_on) if old else set()))
+            depends_on = sorted(set(change.depends_on))
             self.manifest.mods.append(
                 InstalledMod(
                     slug=change.project.slug,
@@ -415,6 +452,131 @@ class Fern:
             tmp.unlink(missing_ok=True)
             raise FernError("ハッシュが一致しません")
         tmp.replace(dest)
+
+    # --------------------------------------------------------------- migration
+
+    async def plan_migration(self, minecraft: str, loader: str | None = None) -> MigrationPlan:
+        """Work out what switching the environment to another Minecraft version / loader takes.
+
+        Unlike updates, this may move to files published earlier than the installed ones
+        (going back to an older Minecraft version is a normal thing to do).
+        """
+        loader = loader or self.loader
+        mp = MigrationPlan(minecraft, loader)
+        if (minecraft, loader) == (self.mc, self.loader):
+            raise FernError(f"既に {minecraft} / {loader} です")
+        try:
+            known = await self.mr.game_versions(include_snapshots=True)
+        except SourceError:
+            known = []
+        if known and minecraft not in known:
+            raise FernError(f"Minecraft {minecraft} は存在しないバージョンです")
+
+        async def check(mod: InstalledMod) -> None:
+            try:
+                project = await self.project(mod.source, mod.project_id)
+                if not project:
+                    mp.plan.problems.append(f"{mod.name}: プロジェクトが見つかりません")
+                    mp.unavailable.append(mod)
+                    return
+                if mod.pinned and await self._file_supports(mod, minecraft, loader):
+                    mp.unchanged.append(mod)
+                    return
+                file = await self.pick_file(project, minecraft, loader)
+                if file is None and project.source == MODRINTH:
+                    # Modrinth first, CurseForge as the fallback, same as when adding
+                    if alt := await self._curseforge_alternative(project, minecraft, loader):
+                        if file := await self.pick_file(alt, minecraft, loader):
+                            project = alt
+            except SourceError as e:
+                mp.plan.problems.append(f"{mod.name}: {e}")
+                mp.unavailable.append(mod)
+                return
+            if file is None:
+                mp.unavailable.append(mod)
+            elif file.version_id == mod.version_id:
+                mp.unchanged.append(mod)
+            else:
+                file.project = project
+                if mod.pinned:
+                    mp.plan.problems.append(f"{mod.name} は固定されていますが、{minecraft} 用に {file.version} へ変更します")
+                mp.plan.changes.append(Change("update", file, project, old=mod, dependency=mod.dependency))
+
+        await asyncio.gather(*(check(m) for m in self.manifest.mods))
+        mp.plan.changes.sort(key=lambda c: c.project.name.lower())
+        mp.unavailable.sort(key=lambda m: m.name.lower())
+        await self._expand_dependencies(mp.plan, minecraft, loader)
+
+        missing = {m.project_id: m for m in mp.unavailable}
+        for c in mp.plan.changes:
+            for pid in c.depends_on:
+                if pid in missing:
+                    mp.plan.problems.append(f"{c.project.name} が必要とする {missing[pid].name} は {minecraft} / {loader} にありません")
+        return mp
+
+    async def _file_supports(self, mod: InstalledMod, minecraft: str, loader: str) -> bool:
+        if mod.source == MODRINTH:
+            f = await self.mr.get_file(mod.version_id)
+        else:
+            f = await self.cf.get_file(mod.project_id, mod.version_id)
+        return bool(f and minecraft in f.game_versions and set(compatible_loaders(loader)) & set(f.loaders))
+
+    async def migrate(
+        self, mp: MigrationPlan, unavailable: str = "disable", progress: Progress | None = None
+    ) -> MigrationResult:
+        """Apply a migration. Replaced jars go to .fern/backups/<time>/; on any failure everything is put back."""
+        if unavailable not in UNAVAILABLE_ACTIONS:
+            raise FernError(f"unavailable は {', '.join(UNAVAILABLE_ACTIONS)} のいずれかです")
+        root = self.manifest.root
+        backup = root / ".fern" / "backups" / f"{time.strftime('%Y%m%d-%H%M%S')}-{self.mc}-{self.loader}"
+        backup.mkdir(parents=True, exist_ok=False)
+        shutil.copy2(self.manifest.path, backup / MANIFEST_NAME)
+        res = MigrationResult(backup=backup)
+
+        res.errors = await self.execute(mp.plan, progress, backup=backup)
+        manual = mp.plan.manual
+        if manual:
+            res.errors += [f"{c.project.name}: 作者が外部ダウンロードを許可していません → {c.project.url}" for c in manual]
+        if res.errors:
+            self._restore(backup, mp.plan)
+            res.rolled_back = True
+            return res
+
+        mods_path = self.manifest.mods_path
+        for mod in mp.unavailable:
+            current = self.manifest.by_project(mod.project_id)
+            if current is None:
+                continue
+            if unavailable == "remove":
+                if (mods_path / current.disk_name).exists():
+                    shutil.move(mods_path / current.disk_name, backup / current.disk_name)
+                self.manifest.mods.remove(current)
+                res.removed.append(current)
+            elif unavailable == "disable" and not current.disabled:
+                if (mods_path / current.disk_name).exists():
+                    (mods_path / current.disk_name).rename(mods_path / (current.filename + ".disabled"))
+                current.disabled = True
+                res.disabled.append(current)
+
+        self.manifest.minecraft, self.manifest.loader = mp.minecraft, mp.loader
+        self.manifest.save()
+        self._projects.clear()
+        return res
+
+    def _restore(self, backup: Path, plan: Plan) -> None:
+        """Undo a partly applied migration from its backup."""
+        mods_path = self.manifest.mods_path
+        backed_up = {p.name for p in backup.iterdir()}
+        for c in plan.downloadable:
+            for name in (c.file.filename, c.file.filename + ".disabled"):
+                if name not in backed_up:
+                    (mods_path / name).unlink(missing_ok=True)
+        for p in backup.iterdir():
+            if p.name != MANIFEST_NAME:
+                shutil.move(p, mods_path / p.name)
+        shutil.copy2(backup / MANIFEST_NAME, self.manifest.path)
+        self.manifest = Manifest.load(self.manifest.path)
+        shutil.rmtree(backup)
 
     # ------------------------------------------------------------------ remove
 

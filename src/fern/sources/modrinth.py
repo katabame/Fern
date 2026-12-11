@@ -180,6 +180,6 @@ class Modrinth:
         )
         return {h: mf for h, v in (data or {}).items() if (mf := self._version(v))}
 
-    async def game_versions(self) -> list[str]:
+    async def game_versions(self, include_snapshots: bool = False) -> list[str]:
         data = await self._get("/tag/game_version") or []
-        return [v["version"] for v in data if v.get("version_type") == "release"]
+        return [v["version"] for v in data if include_snapshots or v.get("version_type") == "release"]
