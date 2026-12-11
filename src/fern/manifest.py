@@ -47,6 +47,30 @@ class InstalledMod:
 
 
 @dataclass
+class ServerInstall:
+    """The server software itself (Paper, Fabric, Forge, …), kept in the environment root."""
+
+    software: str  # same name as the environment loader
+    version: str  # shown to people, e.g. "1.21.1 #133", "loader 0.16.9"
+    build: str  # compared to find updates
+    url: str  # the server jar, or the installer for installer-based software
+    filename: str
+    hashes: dict[str, str] = field(default_factory=dict)  # sha1 / sha256 / md5
+    installer: list[str] = field(default_factory=list)  # args for `java -jar <filename>`; empty = filename is the server
+    launch: str = ""  # how to start the server
+    release_type: str = "release"
+    files: list[str] = field(default_factory=list)  # top-level files Fern placed in the root
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "ServerInstall":
+        names = {f.name for f in fields(cls)}
+        return cls(**{k: v for k, v in data.items() if k in names})
+
+    def to_dict(self) -> dict:
+        return {k: v for k, v in asdict(self).items() if v not in (None, [], {}, "")}
+
+
+@dataclass
 class Manifest:
     path: Path
     name: str
@@ -54,6 +78,7 @@ class Manifest:
     loader: str
     mods_dir: str = "mods"
     side: str | None = None  # "client" / "server" for mod environments; None = both
+    server: ServerInstall | None = None
     mods: list[InstalledMod] = field(default_factory=list)
 
     @property
@@ -85,6 +110,8 @@ class Manifest:
         except KeyError as e:
             raise ManifestError(f"{path}: [environment] に {e.args[0]} がありません") from None
         m.mods = [InstalledMod.from_dict(d) for d in data.get("mods", [])]
+        if server := data.get("server"):
+            m.server = ServerInstall.from_dict(server)
         return m
 
     def save(self) -> None:
@@ -92,10 +119,10 @@ class Manifest:
         env = {"name": self.name, "minecraft": self.minecraft, "loader": self.loader, "mods_dir": self.mods_dir}
         if self.side:
             env["side"] = self.side
-        data = {
-            "environment": env,
-            "mods": [m.to_dict() for m in self.mods],
-        }
+        data: dict = {"environment": env}
+        if self.server:
+            data["server"] = self.server.to_dict()
+        data["mods"] = [m.to_dict() for m in self.mods]
         tmp = self.path.with_suffix(".toml.tmp")
         tmp.write_text(tomli_w.dumps(data), "utf-8")
         tmp.replace(self.path)

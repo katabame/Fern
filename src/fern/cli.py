@@ -82,10 +82,77 @@ def _print_migration(mp: MigrationPlan, current: Manifest, unavailable: str) -> 
     _print_plan(mp.plan, label)
     if mp.unchanged:
         console.print(f"[dim]= そのまま使える{label}: {', '.join(m.name for m in mp.unchanged)}[/]")
+    if current.server and mp.server:
+        console.print(f"[yellow]↑[/] サーバー本体: [dim]{current.server.software} {current.server.version}[/] → "
+                      f"{mp.server.software} {mp.server.version}")
     if mp.unavailable:
         console.print(f"[red]✗[/] {mp.minecraft} / {mp.loader} 用のファイルがない{label} ([bold]{UNAVAILABLE_LABEL[unavailable]}[/]):")
         for m in mp.unavailable:
             console.print(f"    [red]-[/] {m.name} [dim]{m.version}[/]")
+
+
+def _server_line(s) -> str:
+    pre = f" [magenta]{s.release_type}[/]" if s.release_type != "release" else ""
+    return f"[bold]{s.software}[/] {s.version}{pre}"
+
+
+async def _server(fern: Fern, args: argparse.Namespace) -> int:
+    say = lambda m: console.print(f"  [dim]{m}[/]")  # noqa: E731
+    current = fern.manifest.server
+    action = args.action or "status"
+
+    if action == "status":
+        if not current:
+            if why := fern.server_reason():
+                console.print(f"[dim]{why}[/]")
+            else:
+                console.print("サーバー本体は管理されていません [dim](`fern server install` で導入)[/]")
+            return 0
+        console.print(f"{_server_line(current)}  [dim]{', '.join(current.files)}[/]")
+        if current.launch:
+            console.print(f"起動: [cyan]{current.launch}[/]")
+        if newer := await fern.server_update():
+            console.print(f"[yellow]↑[/] 更新があります: {_server_line(newer)}  [dim](`fern server update`)[/]")
+        else:
+            console.print("[green]✓[/] 最新です")
+        return 0
+
+    if action == "remove":
+        if not current:
+            err.print("サーバー本体は管理されていません")
+            return 1
+        if not args.yes and not Confirm.ask(f"{current.software} {current.version} を管理対象から外しますか? (ファイルはバックアップへ移動)", default=False):
+            return 1
+        backup = fern.remove_server()
+        console.print(f"[green]✓[/] 管理対象から外しました [dim](元のファイル: {backup})[/]")
+        return 0
+
+    if action == "install" and current:
+        err.print(f"既に {current.software} {current.version} が入っています (`fern server update` で更新)")
+        return 1
+    if action == "update" and not current:
+        err.print("サーバー本体は管理されていません (`fern server install` で導入)")
+        return 1
+    release = await fern.latest_server() if action == "install" else await fern.server_update()
+    if release is None:
+        if action == "update":
+            console.print(f"[green]✓[/] {_server_line(current)} は最新です")
+            return 0
+        err.print(f"{fern.loader} に {fern.mc} 用のサーバー本体がありません")
+        return 1
+    before = f"{_server_line(current)} → " if current else ""
+    console.print(f"{before}{_server_line(release)}")
+    if release.installer:
+        console.print("[dim]インストーラーを Java で実行します (ライブラリのダウンロードに数分かかることがあります)[/]")
+    if not args.yes and not Confirm.ask("導入しますか?" if action == "install" else "更新しますか?", default=True):
+        return 1
+    installed = await fern.install_server(release, say)
+    console.print(f"[green]✓[/] {_server_line(installed)} を導入しました")
+    if installed.launch:
+        console.print(f"起動: [cyan]{installed.launch}[/]")
+    if action == "install" and installed.software not in ("velocity", "waterfall", "bungeecord"):
+        console.print("[dim]初回起動後、Minecraft の EULA に同意する場合は eula.txt を eula=true にしてください[/]")
+    return 0
 
 
 async def run(args: argparse.Namespace) -> int:
@@ -175,6 +242,8 @@ async def run(args: argparse.Namespace) -> int:
         if cmd == "migrate":
             mp = await fern.plan_migration(args.minecraft, args.loader)
             _print_migration(mp, manifest, args.unavailable)
+            if mp.server_missing:
+                return 1
             n = len(mp.plan.changes)
             if not args.yes and not Confirm.ask(f"{n} 件を入れ替えて環境を切り替えますか?", default=True):
                 return 1
@@ -245,6 +314,9 @@ async def run(args: argparse.Namespace) -> int:
                 console.print("[green]✓[/] フォルダとマニフェストは一致しています")
             return 0
 
+        if cmd == "server":
+            return await _server(fern, args)
+
         if cmd == "sync":
             n, errors = await fern.sync(lambda msg: console.print(f"  [dim]{msg}[/]"))
             console.print(f"[green]✓[/] {n} 件ダウンロードしました" if n else "[green]✓[/] 不足ファイルはありません")
@@ -308,6 +380,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("side", help="Mod 環境の用途 (client / server / none) を表示・変更")
     s.add_argument("side", nargs="?", choices=[*SIDES, "none"])
+
+    s = sub.add_parser("server", help="サーバー本体 (Paper / Fabric / Forge など) の状態・導入・更新")
+    s.add_argument("action", nargs="?", choices=["status", "install", "update", "remove"])
+    s.add_argument("-y", "--yes", action="store_true")
 
     sub.add_parser("scan", help="mods / plugins フォルダ内の未登録 jar を識別して取り込む")
     sub.add_parser("sync", help="fern.toml にあって手元にないファイルをダウンロード")

@@ -185,6 +185,7 @@ HELP_SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
         ("/cf-key <KEY>", "CurseForge API キーを設定"),
         ("/prerelease on|off", "beta / alpha を許可"),
         ("/side client|server|none", "Mod 環境の用途 (合わない Mod を除外)"),
+        ("/server [install|update]", "サーバー本体 (Paper / Fabric / Forge など) の状態・導入・更新"),
         ("/clear /help /quit", ""),
     ]),
     ("一覧でのキー", [

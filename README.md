@@ -11,6 +11,7 @@
 - 対応ローダー: Fabric / Forge / NeoForge / Quilt（Quilt 環境では Fabric 用 Mod も対象になります）
 - **サーバープラグイン**: Paper / Purpur / Folia / Spigot / Bukkit / Sponge / Velocity / BungeeCord / Waterfall（[詳しく](#サーバープラグイン)）
 - **サーバー用 Mod 環境**: クライアント専用の Mod を除外できます（[詳しく](#サーバー用の-mod-環境)）
+- **サーバー本体**: Paper / Fabric / Forge などのサーバー本体も導入・更新できます（[詳しく](#サーバー本体の管理)）
 
 ## インストール
 
@@ -125,9 +126,39 @@ fern init -m 1.21.1 -l fabric --side server   # TUI では作成画面の「用�
 fern side server                              # 既存の環境を切り替える（none で解除）
 ```
 
+- サーバー本体も Fern で管理できます（[サーバー本体の管理](#サーバー本体の管理)）
 - 既存の環境を `server` に切り替えたときや `fern scan` で取り込んだときは、入っているクライアント専用 Mod を警告します（自動では削除しません）
 - 逆に `client` にすると、サーバー専用の Mod を除外します
 - 判定には Modrinth の情報を使います。CurseForge の Mod は判定できないため、そのまま入ります
+
+## サーバー本体の管理
+
+サーバー環境では、Mod やプラグインに加えてサーバー本体も管理できます。本体は環境のフォルダ（`fern.toml` と同じ場所）に置かれ、`fern.toml` の `[server]` に記録されます。
+
+```sh
+fern server            # 状態と更新の有無（TUI では /server）
+fern server install    # 最新の安定版を導入（/server install）
+fern server update     # 新しいビルドに更新（/server update）
+fern server remove     # 管理対象から外す（ファイルはバックアップへ移動）
+```
+
+| 環境 | 入手元 | 方式 |
+|---|---|---|
+| `paper` / `folia` / `velocity` / `waterfall` | PaperMC | jar をダウンロード (SHA-256 で検証) |
+| `purpur` | PurpurMC | jar をダウンロード (MD5 で検証) |
+| `sponge` | SpongeVanilla の推奨ビルド | jar をダウンロード (SHA-1 で検証) |
+| `bungeecord` | md-5 の Jenkins の最新成功ビルド | jar をダウンロード |
+| `fabric` | Fabric のサーバーランチャー | jar をダウンロード (初回起動時に本体とライブラリを取得) |
+| `forge` / `neoforge` / `quilt` | 各公式のインストーラー | インストーラーを Java で実行 (**Java が必要**) |
+| `spigot` / `bukkit` | — | jar が配布されていないため管理しません (互換の `paper` を推奨) |
+
+- 安定版を優先します。`fern config prerelease on` にすると beta / 開発版も対象になります
+- 更新すると、古い本体は `.fern/backups/` に移ります。失敗した場合は元に戻します
+- `fern migrate` では本体も切り替え先のバージョン・ローダーに入れ替えます。切り替え先に本体のビルドがない場合は切り替えません
+- `fern sync` は、本体のファイルがなければ `fern.toml` の記録どおりに入れ直します
+- Forge / NeoForge の `user_jvm_args.txt`（メモリ設定など）は書き換えません
+- Mod 環境で本体を導入すると、用途が自動で `server` になります
+- EULA への同意（`eula.txt`）とサーバーの起動は、ご自身で行ってください。起動コマンドは `fern server` で確認できます
 
 ## CurseForge
 

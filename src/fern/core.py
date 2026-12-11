@@ -7,6 +7,7 @@ no matching project or no file compatible with the environment, or when explicit
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import hashlib
 import re
 import shutil
@@ -19,7 +20,8 @@ import httpx
 
 from fern.config import Config
 from fern.hashing import curseforge_fingerprint, sha1_file, sha256_file
-from fern.manifest import MANIFEST_NAME, InstalledMod, Manifest
+from fern import server as server_sw
+from fern.manifest import MANIFEST_NAME, InstalledMod, Manifest, ServerInstall
 from fern.models import (
     CURSEFORGE, HANGAR, MODRINTH, SIDE_LABEL, SIDES, ModFile, Project, content_label, default_dir, is_plugin_loader,
     side_conflict,
@@ -80,6 +82,8 @@ class MigrationPlan:
     plan: Plan = field(default_factory=Plan)
     unchanged: list[InstalledMod] = field(default_factory=list)  # current file already works on the target
     unavailable: list[InstalledMod] = field(default_factory=list)  # no file for the target anywhere
+    server: ServerInstall | None = None  # the server build to switch to, when the server is managed
+    server_missing: bool = False  # the server software has no build for the target: can't migrate
 
 
 @dataclass
@@ -92,6 +96,7 @@ class MigrationResult:
 
 
 UNAVAILABLE_ACTIONS = ("disable", "remove", "keep")
+SERVER_BACKUP = "server"  # subfolder of a backup holding replaced server files
 
 
 @dataclass
@@ -510,9 +515,12 @@ class Fern:
         self.manifest.save()
         return errors
 
-    async def _download(self, url: str, dest: Path, sha1: str | None, sha256: str | None = None) -> None:
+    async def _download(
+        self, url: str, dest: Path, sha1: str | None = None, sha256: str | None = None, md5: str | None = None
+    ) -> None:
         tmp = dest.with_name(f".{dest.name}.part")
-        expected, h = (sha1, hashlib.sha1()) if sha1 else (sha256, hashlib.sha256())
+        algo, expected = next(((a, v) for a, v in (("sha1", sha1), ("sha256", sha256), ("md5", md5)) if v), ("sha1", None))
+        h = hashlib.new(algo)
         try:
             async with self.client.stream("GET", url) as r:
                 if r.status_code >= 400:
@@ -584,6 +592,14 @@ class Fern:
                 mp.plan.changes.append(Change("update", file, project, old=mod, dependency=mod.dependency))
 
         await asyncio.gather(*(check(m) for m in self.manifest.mods))
+        if self.manifest.server:
+            try:
+                mp.server = await self.latest_server(minecraft, loader)
+            except SourceError as e:
+                mp.plan.problems.append(f"サーバー本体: {e}")
+            if mp.server is None:
+                mp.server_missing = True
+                mp.plan.problems.append(f"サーバー本体 {loader} に {minecraft} 用のビルドがないため切り替えられません")
         mp.plan.changes.sort(key=lambda c: c.project.name.lower())
         mp.unavailable.sort(key=lambda m: m.name.lower())
         await self._expand_dependencies(mp.plan, minecraft, loader)
@@ -612,6 +628,8 @@ class Fern:
         """Apply a migration. Replaced jars go to .fern/backups/<time>/; on any failure everything is put back."""
         if unavailable not in UNAVAILABLE_ACTIONS:
             raise FernError(f"unavailable は {', '.join(UNAVAILABLE_ACTIONS)} のいずれかです")
+        if mp.server_missing:
+            raise FernError(f"サーバー本体 {mp.loader} に {mp.minecraft} 用のビルドがありません")
         root = self.manifest.root
         backup = root / ".fern" / "backups" / f"{time.strftime('%Y%m%d-%H%M%S')}-{self.mc}-{self.loader}"
         backup.mkdir(parents=True, exist_ok=False)
@@ -622,6 +640,11 @@ class Fern:
         manual = mp.plan.manual
         if manual:
             res.errors += [f"{c.project.name}: 作者が外部ダウンロードを許可していません → {c.project.url}" for c in manual]
+        if not res.errors and mp.server:
+            try:
+                await self.install_server(mp.server, progress, backup=backup)
+            except FernError as e:
+                res.errors.append(str(e))
         if res.errors:
             self._restore(backup, mp.plan)
             res.rolled_back = True
@@ -656,12 +679,144 @@ class Fern:
             for name in (c.file.filename, c.file.filename + ".disabled"):
                 if name not in backed_up:
                     (mods_path / name).unlink(missing_ok=True)
+        self._restore_server(backup)
         for p in backup.iterdir():
-            if p.name != MANIFEST_NAME:
+            if p.name not in (MANIFEST_NAME, SERVER_BACKUP):
                 shutil.move(p, mods_path / p.name)
         shutil.copy2(backup / MANIFEST_NAME, self.manifest.path)
         self.manifest = Manifest.load(self.manifest.path)
         shutil.rmtree(backup)
+
+    # ------------------------------------------------------------------ server
+
+    def server_reason(self, software: str | None = None) -> str | None:
+        """Why the server software of this environment can't be managed (None when it can)."""
+        if self.side == "client":
+            return "用途がクライアントの環境ではサーバー本体を管理できません (`fern side server` で変更)"
+        return server_sw.unsupported_reason(software or self.loader)
+
+    async def latest_server(self, minecraft: str | None = None, loader: str | None = None) -> ServerInstall | None:
+        software = loader or self.loader
+        if why := self.server_reason(software):
+            raise FernError(why)
+        return await server_sw.latest(self.client, software, minecraft or self.mc, self.config.allow_prerelease)
+
+    async def server_update(self) -> ServerInstall | None:
+        """A newer build of the installed server software, if there is one."""
+        current = self.manifest.server
+        if not current:
+            return None
+        found = await self.latest_server()
+        if found and server_sw.version_key(found.build) > server_sw.version_key(current.build):
+            return found
+        return None
+
+    async def install_server(
+        self, release: ServerInstall, progress: Progress | None = None, backup: Path | None = None
+    ) -> ServerInstall:
+        """Install (or replace the installed server with) ``release`` in the environment root.
+
+        Replaced files go to ``<backup>/server/`` (a new .fern/backups/ folder by default) and
+        are put back if anything fails.
+        """
+        say = progress or (lambda _msg: None)
+        if why := self.server_reason(release.software):
+            raise FernError(why)
+        java = None
+        if release.installer:
+            java = server_sw.find_java()
+            if not java:
+                raise FernError(f"{release.software} のインストーラーの実行に Java が必要です (PATH か JAVA_HOME に設定してください)")
+        root = self.manifest.root
+        old = self.manifest.server
+        if old:
+            if backup is None:
+                build = re.sub(r"[^\w.-]", "_", old.build)
+                backup = root / ".fern" / "backups" / f"{time.strftime('%Y%m%d-%H%M%S')}-server-{old.software}-{build}"
+            (backup / SERVER_BACKUP).mkdir(parents=True, exist_ok=True)
+            for name in old.files:
+                if name not in server_sw.USER_FILES and (root / name).exists():
+                    shutil.move(root / name, backup / SERVER_BACKUP / name)
+        before = _top_level_files(root)
+        before_dirs = {p.name for p in root.iterdir() if p.is_dir()}
+        try:
+            new = await self._place_server(release, java, before, say)
+        except (FernError, SourceError) as e:
+            # take away what the failed install left behind (e.g. a half-filled libraries/)
+            for name in set(_top_level_files(root)) - set(before):
+                (root / name).unlink(missing_ok=True)
+            for p in root.iterdir():
+                if p.is_dir() and p.name not in before_dirs:
+                    shutil.rmtree(p, ignore_errors=True)
+            if backup:
+                self._restore_server(backup)
+            raise FernError(f"サーバー本体 ({release.software} {release.version}) の導入に失敗しました: {e}") from e
+        self.manifest.server = new
+        if not is_plugin_loader(self.loader) and not self.manifest.side:
+            self.manifest.side = "server"
+        self.manifest.save()
+        return new
+
+    async def _place_server(
+        self, release: ServerInstall, java: str | None, before: dict[str, int], say: Progress
+    ) -> ServerInstall:
+        root = self.manifest.root
+        if not release.installer:
+            say(f"↓ {release.software} {release.version}")
+            await self._download(release.url, root / release.filename, **release.hashes)
+            new = dataclasses.replace(release, files=[release.filename])
+        else:
+            tmp = root / ".fern" / "tmp"
+            tmp.mkdir(parents=True, exist_ok=True)
+            installer = tmp / release.filename
+            say(f"↓ {release.software} {release.version} のインストーラー")
+            await self._download(release.url, installer, **release.hashes)
+            kept = {n: (root / n).read_bytes() for n in server_sw.USER_FILES if (root / n).exists()}
+            say(f"⚙ {release.software} {release.version} をインストール中 (数分かかることがあります)…")
+            try:
+                await self._run_installer(java, installer, release.installer, root)  # type: ignore[arg-type]
+            finally:
+                installer.unlink(missing_ok=True)
+                for name, data in kept.items():
+                    (root / name).write_bytes(data)
+            skip = {MANIFEST_NAME, *server_sw.USER_FILES}
+            files = []
+            for name, mtime in _top_level_files(root).items():
+                if name in skip or before.get(name) == mtime:
+                    continue
+                if name.endswith(".log") and name.startswith(release.filename.removesuffix(".jar")):
+                    (root / name).unlink()  # the installer's own log
+                    continue
+                files.append(name)
+            new = dataclasses.replace(release, files=sorted(files))
+        new.launch = server_sw.launch_command(new, root)
+        say(f"✓ {release.software} {release.version}")
+        return new
+
+    async def _run_installer(self, java: str, installer: Path, args: list[str], cwd: Path) -> None:
+        await server_sw.run_installer(java, installer, args, cwd)
+
+    def _restore_server(self, backup: Path) -> None:
+        saved = backup / SERVER_BACKUP
+        if saved.is_dir():
+            for p in saved.iterdir():
+                shutil.move(p, self.manifest.root / p.name)
+            saved.rmdir()
+
+    def remove_server(self) -> Path | None:
+        """Stop managing the server software; its files go to a backup folder (returned)."""
+        old = self.manifest.server
+        if not old:
+            raise FernError("サーバー本体は管理されていません")
+        root = self.manifest.root
+        backup = root / ".fern" / "backups" / f"{time.strftime('%Y%m%d-%H%M%S')}-server-removed" / SERVER_BACKUP
+        backup.mkdir(parents=True, exist_ok=True)
+        for name in old.files:
+            if name not in server_sw.USER_FILES and (root / name).exists():
+                shutil.move(root / name, backup / name)
+        self.manifest.server = None
+        self.manifest.save()
+        return backup.parent
 
     # ------------------------------------------------------------------ remove
 
@@ -830,7 +985,15 @@ class Fern:
                     errors.append(f"{m.name}: {e}")
 
         await asyncio.gather(*(fetch(m) for m in missing))
-        return len(missing) - len(errors), errors
+        fetched = len(missing) - len(errors)
+        server = self.manifest.server
+        if server and any(not (self.manifest.root / f).exists() for f in server.files or [server.filename]):
+            try:
+                await self.install_server(dataclasses.replace(server, files=[]), progress)
+                fetched += 1
+            except FernError as e:
+                errors.append(str(e))
+        return fetched, errors
 
 
 def _norm(s: str) -> str:
@@ -840,3 +1003,7 @@ def _norm(s: str) -> str:
 def _exact(query: str, hits: list[Project]) -> Project | None:
     q = _norm(query)
     return next((p for p in hits if _norm(p.slug) == q or _norm(p.name) == q), None)
+
+
+def _top_level_files(root: Path) -> dict[str, int]:
+    return {p.name: p.stat().st_mtime_ns for p in root.iterdir() if p.is_file()}
