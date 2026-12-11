@@ -1,0 +1,52 @@
+# CLAUDE.md
+
+Fern は Minecraft の Mod・プラグイン・サーバー本体を管理するツールです。TUI（Textual）と CLI があり、Python 3.12 以上で書かれ、uv で管理しています。公開リポジトリは `katabame/Fern` です。
+
+## コマンド
+
+```sh
+uv sync                                    # 依存関係（dev グループ込み）
+uv run pytest -q                           # テスト（CI は 3.12 / 3.13 / 3.14）
+uv run fern                                # TUI（-C DIR で環境フォルダを指定）
+uv run fern <command>                      # CLI（list / search / add / update / migrate / side / server / self-update / config …）
+uv run --group build pyinstaller --noconfirm --clean fern.spec   # 単体バイナリ → dist/fern
+```
+
+## 構成
+
+- `src/fern/core.py`: `Fern` クラス。検索・解決・導入・更新・移行・同期・サーバー本体の管理といった処理の中心です。CLI と TUI の両方がここを呼びます。
+- `src/fern/manifest.py`: `fern.toml` の読み書きを担います（`Manifest`、`InstalledMod`、`ServerInstall`）。`[server]` は `[[mods]]` より前に書き出します。
+- `src/fern/models.py`: ローダーの一覧（`MOD_LOADERS` / `PLUGIN_LOADERS`）、`side`、ソースの略号（MR / CF / HG）を定義しています。
+- `src/fern/sources/`: Modrinth・CurseForge・Hangar のクライアントです。`compatible_loaders` はローダー間の互換関係（quilt→fabric、purpur→paper など）を表します。
+- `src/fern/server.py`: サーバー本体のリゾルバです（Paper / Folia / Velocity / Waterfall は Fill v3、Purpur、Fabric、Quilt、Forge、NeoForge、Sponge、BungeeCord）。インストーラー型（Forge / NeoForge）は Java でインストーラーを実行します。Spigot と Bukkit は jar が配布されていないので管理対象外です。
+- `src/fern/selfupdate.py`: GitHub Releases から Fern 自体を更新します。置き換えるのは PyInstaller の単体バイナリ（`sys.frozen`）だけで、検証には SHA-256 を使います。
+- `src/fern/cli.py`: argparse による CLI と、Rich による表示です。
+- `src/fern/tui/`: `app.py`（本体）、`screens.py`（ダイアログとヘルプ）、`i18n.py`（コマンドパレットとキー表示の日本語化）、`app.tcss` です。
+- `config.py`: ユーザー設定 `~/.config/fern/config.toml`（`XDG_CONFIG_HOME`）と、キャッシュ `~/.cache/fern`（`XDG_CACHE_HOME`）を扱います。
+
+## 規約
+
+- **UI の文言とエラーメッセージは日本語**、コードとコメントとコミットメッセージは英語で書きます。
+- Rich markup では、`[` の後に英小文字が続くとタグとして解釈されます。文字としての角括弧は `\\[` とエスケープします（例: `/server \\[install|update]`）。
+- Rich の Table で列が潰れないよう、幅を固定した列と `ratio` を組み合わせます。表のセルには改行を入れません。
+- 外部 API の失敗は `SourceError` として送出し、CLI と TUI の側で表示します。
+- ダウンロードしたものは必ずハッシュで検証します（`_download(url, dest, sha1=…, sha256=…, md5=…)`）。ファイルを置き換える処理は、事前に `.fern/backups/` へ退避し、失敗したら元に戻します。
+- TUI で時間のかかる処理は `@work` の worker で実行し、確認ダイアログには `push_screen_wait(ConfirmScreen(...))` を使います。
+- プラグイン環境では、表示上の単位を「mods」ではなく「plugins」にします（`content_label` と `_unit`）。
+- CLI・TUI・README の 3 か所は揃えます。コマンドを追加したら、TUI の `/` コマンド、`screens.py` のヘルプ、README も更新します。
+
+## テスト
+
+- テストは HTTP を `httpx.MockTransport` で差し替えます。実際の API には接続しません。
+- 手元で動作を確かめるときは、`XDG_CONFIG_HOME` と `XDG_CACHE_HOME` を一時フォルダに向けます。ユーザーの `config.toml` を書き換えないためです。
+- TUI は `app.run_test()` を使い、画面を表示せずに確かめられます。
+
+## リリース
+
+1. 変更をコミットします。
+2. `pyproject.toml` と `src/fern/__init__.py` の `__version__` を上げ、`uv lock` を実行して「Bump version to X.Y.Z」としてコミットします。
+3. `main` を push してから、`vX.Y.Z` の注釈付きタグを push します。
+4. `.github/workflows/build.yml` が Linux・macOS・Windows のバイナリをビルドし、GitHub Release を作成します。
+
+- `fern/__init__.py` の `main()` は、Windows の cp1252 対策として stdout と stderr を UTF-8 にしています。この処理は消さないでください。
+- コミットと push は、ユーザーに頼まれたときだけ行います。
