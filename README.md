@@ -16,7 +16,23 @@
 uv tool install .        # または: uv run fern
 ```
 
-Python 不要の単体バイナリ（Linux / macOS / Windows）は [Releases](https://github.com/katabame/Fern/releases) から入手できます。
+### 単体バイナリ
+
+Python 不要の単体バイナリ（Linux / macOS / Windows）は [Releases](https://github.com/katabame/Fern/releases) から入手できます。ダウンロードしたファイルを `fern`（Windows では `fern.exe`）に名前を変えて、PATH の通ったフォルダに置いてください。
+
+- **Linux / macOS**: 実行権限を付けてください。
+
+  ```sh
+  chmod +x fern
+  ```
+
+- **macOS**: バイナリは署名されていないため、初回起動時に Gatekeeper にブロックされます。「システム設定 → プライバシーとセキュリティ」で許可するか、次のコマンドで隔離属性を外してください。
+
+  ```sh
+  xattr -d com.apple.quarantine fern
+  ```
+
+- **Windows**: SmartScreen の警告が出た場合は「詳細情報」→「実行」で起動できます。
 
 ## 使い方
 
