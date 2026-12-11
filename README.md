@@ -16,6 +16,8 @@
 uv tool install .        # または: uv run fern
 ```
 
+Python 不要の単体バイナリ（Linux / macOS / Windows）は [Releases](https://github.com/katabame/Fern/releases) から入手できます。
+
 ## 使い方
 
 ```sh
@@ -94,3 +96,13 @@ fern config curseforge-key <KEY>   # または環境変数 FERN_CURSEFORGE_API_K
 ```sh
 uv run pytest
 ```
+
+### バイナリのビルド
+
+[PyInstaller](https://pyinstaller.org/) で単一の実行ファイルを作ります。ビルドした OS 向けのバイナリができます。
+
+```sh
+uv run --group build pyinstaller --noconfirm --clean fern.spec   # → dist/fern
+```
+
+`v*` のタグを push すると、GitHub Actions が Linux / macOS / Windows 向けにビルドしてリリースに添付します。

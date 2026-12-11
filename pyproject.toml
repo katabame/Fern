@@ -21,6 +21,9 @@ requires = ["uv_build>=0.13.13,<0.14.0"]
 build-backend = "uv_build"
 
 [dependency-groups]
+build = [
+    "pyinstaller>=6.22.3",
+]
 dev = [
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
