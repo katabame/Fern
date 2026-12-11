@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import os
 import sys
 from pathlib import Path
 
@@ -13,7 +12,7 @@ from rich.prompt import Confirm, IntPrompt
 from rich.table import Table
 
 from fern import __version__
-from fern.config import Config, config_path
+from fern.config import Config
 from fern.core import UNAVAILABLE_ACTIONS, Fern, FernError, MigrationPlan, Plan, init_environment
 from fern.manifest import MANIFEST_NAME, Manifest, ManifestError, find_manifest
 from fern.models import (
@@ -280,35 +279,18 @@ async def run(args: argparse.Namespace) -> int:
         return await _self_update(args)
 
     if cmd == "config":
-        cfg = Config.load()
-        if args.key == "curseforge-key":
-            cfg.curseforge_api_key = args.value or None
-        elif args.key == "prerelease":
-            cfg.allow_prerelease = (args.value or "").lower() in ("1", "true", "yes", "on")
-        elif args.key == "auto-update":
-            cfg.auto_update = (args.value or "").lower() in ("1", "true", "yes", "on")
-        elif args.key == "language":
-            value = (args.value or "auto").lower()
-            if value not in ("ja", "en", "auto"):
-                err.print(tr('language は ja / en / auto のいずれかです'))
-                return 2
-            cfg.language = None if value == "auto" else value
-        elif args.key:
-            err.print(tr('不明な設定: {key}', key=args.key))
-            return 2
-        if args.key:
-            console.print(tr('[green]✓[/] {save} に保存しました', save=cfg.save()))
-        key = cfg.curseforge_api_key
-        console.print(tr('curseforge-key = {x}', x=tr('設定済み (') + key[:4] + '…)' if key else tr('[dim]未設定[/]')))
-        console.print(f"prerelease     = {cfg.allow_prerelease}")
-        console.print(tr('auto-update    = {auto_update}  [dim](単体バイナリのみ: TUI 起動時に Fern を自動更新)[/]', auto_update=cfg.auto_update))
-        from fern import i18n
+        from fern import settings
 
-        lang = cfg.language or tr('auto (OS に合わせる: {lang})', lang=i18n.system_language())
-        console.print(f"language       = {lang}")
-        if os.environ.get("FERN_LANG"):
-            console.print(tr('[dim]環境変数 FERN_LANG={value} が優先されます[/]', value=os.environ["FERN_LANG"]))
-        console.print(f"[dim]{config_path()}[/]")
+        cfg = Config.load()
+        if args.key:
+            try:
+                settings.apply(cfg, args.key, args.value)
+            except settings.SettingError as e:
+                err.print(str(e))
+                return 2
+            console.print(tr('[green]✓[/] {save} に保存しました', save=cfg.save()))
+        for line in settings.lines(cfg):
+            console.print(line)
         return 0
 
     manifest = _load(root)
@@ -527,7 +509,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("config", help=tr('設定の表示・変更'))
     s.add_argument("key", nargs="?", choices=["curseforge-key", "prerelease", "auto-update", "language"])
-    s.add_argument("value", nargs="?")
+    s.add_argument("value", nargs="?", help="prerelease / auto-update: on|off, language: ja|en|auto")
     return p
 
 

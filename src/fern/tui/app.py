@@ -21,7 +21,7 @@ from textual.widgets.option_list import Option
 from fern import __version__
 from fern.config import Config
 from fern.core import Change, Fern, FernError, MigrationPlan, Plan, init_environment
-from fern import selfupdate
+from fern import selfupdate, settings
 from fern import server as server_sw
 from fern.manifest import InstalledMod, Manifest, ManifestError, ServerInstall, find_manifest
 from fern.models import (
@@ -52,6 +52,7 @@ COMMANDS: list[tuple[str, str, bool]] = [
     ("migrate", tr('Minecraft バージョン / ローダーを切り替え (<version> [loader])'), True),
     ("scan", tr('mods / plugins フォルダの未登録 jar を取り込む'), False),
     ("sync", tr('不足している jar をダウンロード'), False),
+    ("config", tr('設定の表示・変更 (<key> <value>、引数なしで一覧)'), True),
     ("cf-key", tr('CurseForge API キーを設定'), True),
     ("prerelease", tr('beta / alpha を許可 (on|off)'), True),
     ("language", tr('表示言語を切り替え (ja|en|auto、再起動後に反映)'), True),
@@ -635,28 +636,18 @@ class FernApp(App):
                 self.do_scan()
             case "sync":
                 self.do_sync()
-            case "cf-key":
-                cfg = self.fern.config
-                cfg.curseforge_api_key = rest.strip() or None
-                path = cfg.save()
-                self.fern.cf.api_key = cfg.curseforge_api_key
-                done = tr('CurseForge API キーを保存しました') if cfg.curseforge_api_key else tr('CurseForge API キーを削除しました')
-                self.log_line(f"[green]✓[/] {done} [dim]({path})[/]")
-                self._render_topbar()
-            case "prerelease":
-                cfg = self.fern.config
-                cfg.allow_prerelease = (args[0].lower() if args else "") in ("on", "true", "1", "yes")
-                cfg.save()
-                self.log_line(f"prerelease = {'on' if cfg.allow_prerelease else 'off'}")
-            case "language" | "lang":
-                value = args[0].lower() if args else ""
-                if value not in ("ja", "en", "auto"):
-                    self.log_line(tr('[yellow]使い方:[/] /language ja|en|auto'))
+            case "config":
+                if args:
+                    self.change_setting(args[0].lower(), rest.strip()[len(args[0]):].strip() or None)
                 else:
-                    cfg = self.fern.config
-                    cfg.language = None if value == "auto" else value
-                    cfg.save()
-                    self.log_line(tr('[green]✓[/] language = {value}  [dim](次回の起動から反映されます)[/]', value=value))
+                    for line in settings.lines(self.fern.config):
+                        self.log_line(line)
+            case "cf-key":
+                self.change_setting("curseforge-key", rest.strip() or None)
+            case "prerelease":
+                self.change_setting("prerelease", args[0] if args else None)
+            case "language" | "lang":
+                self.change_setting("language", args[0] if args else None)
             case "side":
                 self.do_side(args[0].lower() if args else None)
             case "server":
@@ -973,6 +964,35 @@ class FernApp(App):
         self.log_line(tr('[green]✓[/] 用途を {side} にしました', side=SIDE_FOR[self.fern.side]))
         self._report_side_conflicts(conflicts)
         self._render_topbar()
+
+    def change_setting(self, key: str, value: str | None) -> None:
+        """/config <key> <value> (and the /cf-key, /prerelease, /language shortcuts)."""
+        if not self.fern:
+            return
+        cfg = self.fern.config
+        if key not in settings.KEYS:
+            self.log_line(tr('[yellow]使い方:[/] /config \\[{keys}] <value>', keys="|".join(settings.KEYS)))
+            return
+        if value is None and key != "curseforge-key":
+            hint = "ja|en|auto" if key == "language" else "on|off"
+            self.log_line(tr('[yellow]使い方:[/] /config {key} {hint}', key=key, hint=hint))
+            return
+        try:
+            settings.apply(cfg, key, value)
+        except settings.SettingError as e:
+            self.log_line(f"[yellow]![/] {e}")
+            return
+        path = cfg.save()
+        if key == "curseforge-key":
+            self.fern.cf.api_key = cfg.curseforge_api_key
+            done = tr('CurseForge API キーを保存しました') if cfg.curseforge_api_key else tr('CurseForge API キーを削除しました')
+            self.log_line(f"[green]✓[/] {done} [dim]({path})[/]")
+            self._render_topbar()
+            return
+        shown = {"prerelease": cfg.allow_prerelease, "auto-update": cfg.auto_update}
+        new = ("on" if shown[key] else "off") if key in shown else (cfg.language or "auto")
+        note = tr('  [dim](次回の起動から反映されます)[/]') if key == "language" else ""
+        self.log_line(f"[green]✓[/] {key} = {new}{note} [dim]({path})[/]")
 
     @work(exclusive=True, group="self-update")
     async def check_self_update(self, force: bool = False) -> None:

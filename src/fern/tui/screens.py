@@ -226,6 +226,7 @@ HELP_SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
         ("/migrate <ver> [loader]", tr('Minecraft バージョン / ローダーを切り替え (Mod も入れ替え)')),
         ("/scan", tr('mods / plugins フォルダの未登録 jar を識別して取り込む')),
         ("/sync", tr('fern.toml にあって手元にない jar を取得')),
+        ("/config [key value]", tr('設定の一覧 / 変更 (curseforge-key, prerelease, auto-update, language)')),
         ("/cf-key <KEY>", tr('CurseForge API キーを設定')),
         ("/prerelease on|off", tr('beta / alpha を許可')),
         ("/language ja|en|auto", tr('表示言語 (再起動後に反映)')),

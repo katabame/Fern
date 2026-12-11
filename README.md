@@ -219,6 +219,20 @@ fern config curseforge-key <KEY>   # または環境変数 FERN_CURSEFORGE_API_K
 - `fern.toml`: 環境ごとのマニフェスト（Minecraft のバージョン、ローダー、Mod 一覧）
 - `~/.config/fern/config.toml`: CurseForge API キー、`allow_prerelease`（`fern config prerelease on`）、`auto_update`（`fern config auto-update on`）、`language`（`fern config language ja`）
 
+設定は `fern config` で一覧を表示し、`fern config <key> <value>` で変更します。TUI では `/config` と `/config <key> <value>` が同じ働きをします。
+
+```sh
+fern config                       # 一覧（TUI では /config）
+fern config prerelease on         # 変更（TUI では /config prerelease on）
+```
+
+| key | 値 | 内容 |
+|---|---|---|
+| `curseforge-key` | API キー（空で削除） | CurseForge API キー |
+| `prerelease` | `on` / `off` | beta / alpha を対象にする |
+| `auto-update` | `on` / `off` | TUI の起動時に Fern 自体を自動更新する（単体バイナリのみ） |
+| `language` | `ja` / `en` / `auto` | 表示言語（[詳しく](#表示言語)） |
+
 リリース版があればリリース版を選び、なければ beta / alpha を使います。
 
 ### 表示言語
@@ -226,7 +240,7 @@ fern config curseforge-key <KEY>   # または環境変数 FERN_CURSEFORGE_API_K
 画面（TUI、CLI のメッセージ、ヘルプ）は日本語と英語で表示できます。既定では OS のロケールに合わせ、`LANG`（または `LC_ALL` / `LC_MESSAGES`）が `ja` で始まれば日本語、それ以外は英語になります。
 
 ```sh
-fern config language ja     # または en。auto で OS に合わせる設定に戻す（TUI では /language ja）
+fern config language ja     # または en。auto で OS に合わせる設定に戻す（TUI では /config language ja）
 FERN_LANG=en fern           # その回だけ切り替える（設定より優先）
 ```
 

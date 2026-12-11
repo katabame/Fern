@@ -99,16 +99,12 @@ EN: dict[str, str] = {
         '[dim]Import existing {content_label} files with `fern scan` ({mods_dir}/)[/]',
     'language は ja / en / auto のいずれかです':
         'language must be one of ja / en / auto',
-    '不明な設定: {key}':
-        'Unknown setting: {key}',
     '[green]✓[/] {save} に保存しました':
         '[green]✓[/] Saved to {save}',
     'curseforge-key = {x}':
         'curseforge-key = {x}',
     '[dim]未設定[/]':
         '[dim]not set[/]',
-    '設定済み (':
-        'set (',
     'auto-update    = {auto_update}  [dim](単体バイナリのみ: TUI 起動時に Fern を自動更新)[/]':
         'auto-update    = {auto_update}  [dim](standalone binary only: update Fern when the TUI starts)[/]',
     'auto (OS に合わせる: {lang})':
@@ -563,10 +559,6 @@ EN: dict[str, str] = {
         'Saved the CurseForge API key',
     'CurseForge API キーを削除しました':
         'Removed the CurseForge API key',
-    '[yellow]使い方:[/] /language ja|en|auto':
-        '[yellow]Usage:[/] /language ja|en|auto',
-    '[green]✓[/] language = {value}  [dim](次回の起動から反映されます)[/]':
-        '[green]✓[/] language = {value}  [dim](takes effect the next time Fern starts)[/]',
     '[yellow]使い方:[/] /server \\[install|update]  [dim](削除は CLI: fern server remove)[/]':
         '[yellow]Usage:[/] /server \\[install|update]  [dim](to remove it, use the CLI: fern server remove)[/]',
     '[yellow]使い方:[/] /versions <mod> または /versions server':
@@ -805,4 +797,20 @@ EN: dict[str, str] = {
         'Close',
     'esc で閉じる':
         'esc to close',
+    '{key} は on / off のいずれかです':
+        '{key} must be on or off',
+    '設定済み ({head}…)':
+        'set ({head}…)',
+    '不明な設定: {key}  ({keys})':
+        'Unknown setting: {key}  ({keys})',
+    '設定の一覧 / 変更 (curseforge-key, prerelease, auto-update, language)':
+        'List / change settings (curseforge-key, prerelease, auto-update, language)',
+    '設定の表示・変更 (<key> <value>、引数なしで一覧)':
+        'Show or change settings (<key> <value>; no arguments lists them)',
+    '  [dim](次回の起動から反映されます)[/]':
+        '  [dim](takes effect the next time Fern starts)[/]',
+    '[yellow]使い方:[/] /config \\[{keys}] <value>':
+        '[yellow]Usage:[/] /config \\[{keys}] <value>',
+    '[yellow]使い方:[/] /config {key} {hint}':
+        '[yellow]Usage:[/] /config {key} {hint}',
 }

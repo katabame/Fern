@@ -221,6 +221,20 @@ Without a key, only Modrinth is used. Files whose authors don't allow downloads 
 - `fern.toml`: the per-setup manifest (Minecraft version, loader, installed mods)
 - `~/.config/fern/config.toml`: CurseForge API key, `allow_prerelease` (`fern config prerelease on`), `auto_update` (`fern config auto-update on`), `language` (`fern config language en`)
 
+`fern config` lists the settings, and `fern config <key> <value>` changes one. In the TUI, `/config` and `/config <key> <value>` do the same.
+
+```sh
+fern config                       # list (TUI: /config)
+fern config prerelease on         # change (TUI: /config prerelease on)
+```
+
+| key | Value | What it does |
+|---|---|---|
+| `curseforge-key` | API key (empty to remove) | CurseForge API key |
+| `prerelease` | `on` / `off` | Consider beta / alpha versions |
+| `auto-update` | `on` / `off` | Update Fern itself when the TUI starts (standalone binary only) |
+| `language` | `ja` / `en` / `auto` | Display language ([more](#language)) |
+
 Release versions are preferred; beta / alpha are used only when there's no release.
 
 ### Language
@@ -228,7 +242,7 @@ Release versions are preferred; beta / alpha are used only when there's no relea
 Fern shows its interface (TUI, CLI messages, help) in English or Japanese. By default it follows the OS locale: Japanese if `LANG` (or `LC_ALL` / `LC_MESSAGES`) starts with `ja`, English otherwise.
 
 ```sh
-fern config language en     # or ja; auto follows the OS again (TUI: /language en)
+fern config language en     # or ja; auto follows the OS again (TUI: /config language en)
 FERN_LANG=ja fern           # for one run; takes precedence over the setting
 ```
 
