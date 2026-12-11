@@ -37,6 +37,21 @@ Python 不要の単体バイナリ（Linux / macOS / Windows）は [Releases](ht
 
 - **Windows**: SmartScreen の警告が出た場合は「詳細情報」→「実行」で起動できます。
 
+#### Fern 自体の更新
+
+単体バイナリは自分で更新できます（v0.4.0 以降。それより前の版からは一度だけ手動で入れ替えてください）。
+
+```sh
+fern self-update            # 最新版に更新（TUI では /self-update）
+fern self-update --check    # 確認だけ
+fern config auto-update on  # TUI の起動時に自動で更新する
+```
+
+- TUI は起動時に新しい版があるか確認し、あればアクティビティに表示します（GitHub への問い合わせは 1 日 1 回まで）
+- ダウンロードしたバイナリは、リリースに記録された SHA-256 で検証してから入れ替えます。反映されるのは次回の起動からです
+- バイナリを書き込めない場所（`/usr/local/bin` など）に置いている場合は、権限のあるユーザーで実行するか手動で更新してください
+- ソースから入れている場合（`uv tool install .`）は、リポジトリで `git pull` してから `uv tool install --reinstall .` を実行してください
+
 ## 使い方
 
 ```sh
@@ -173,7 +188,7 @@ fern config curseforge-key <KEY>   # または環境変数 FERN_CURSEFORGE_API_K
 ## 設定
 
 - `fern.toml`: 環境ごとのマニフェスト（Minecraft のバージョン、ローダー、Mod 一覧）
-- `~/.config/fern/config.toml`: CurseForge API キー、`allow_prerelease`（`fern config prerelease on`）
+- `~/.config/fern/config.toml`: CurseForge API キー、`allow_prerelease`（`fern config prerelease on`）、`auto_update`（`fern config auto-update on`）
 
 リリース版があればリリース版を選び、なければ beta / alpha を使います。
 

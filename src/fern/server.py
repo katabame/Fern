@@ -45,6 +45,19 @@ UNMANAGED = {
     "spigot": "Spigot は jar が配布されていないため管理できません (BuildTools でビルドが必要)。互換の paper の利用を検討してください",
     "bukkit": "Bukkit は jar が配布されていないため管理できません (BuildTools でビルドが必要)。互換の paper の利用を検討してください",
 }
+HOMEPAGES = {
+    "paper": "https://papermc.io/software/paper",
+    "folia": "https://papermc.io/software/folia",
+    "velocity": "https://papermc.io/software/velocity",
+    "waterfall": "https://papermc.io/software/waterfall",
+    "purpur": "https://purpurmc.org/",
+    "bungeecord": "https://www.spigotmc.org/wiki/bungeecord/",
+    "sponge": "https://spongepowered.org/",
+    "fabric": "https://fabricmc.net/use/server/",
+    "forge": "https://files.minecraftforge.net/",
+    "neoforge": "https://neoforged.net/",
+    "quilt": "https://quiltmc.org/",
+}
 INSTALLER_TIMEOUT = 15 * 60
 # files an installer writes that hold the user's own settings: never replaced or backed up
 USER_FILES = ("user_jvm_args.txt",)

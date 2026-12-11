@@ -21,8 +21,12 @@ from textual.widgets.option_list import Option
 from fern import __version__
 from fern.config import Config
 from fern.core import Change, Fern, FernError, MigrationPlan, Plan, init_environment
-from fern.manifest import InstalledMod, Manifest, ManifestError, find_manifest
-from fern.models import CURSEFORGE, HANGAR, MODRINTH, SIDE_LABEL, SOURCE_SHORT, Project, human_count, human_size
+from fern import selfupdate
+from fern import server as server_sw
+from fern.manifest import InstalledMod, Manifest, ManifestError, ServerInstall, find_manifest
+from fern.models import (
+    CURSEFORGE, HANGAR, MODRINTH, SIDE_LABEL, SOURCE_SHORT, Project, human_count, human_size, is_plugin_loader,
+)
 from fern.sources import SourceError, make_client
 from fern.sources.modrinth import Modrinth
 from fern.tui.i18n import THEME_PLACEHOLDER, JaCommandPalette, localize_bindings
@@ -30,6 +34,7 @@ from fern.tui.screens import ChoiceScreen, ConfirmScreen, HelpScreen, InitScreen
 
 localize_bindings()
 
+SERVER_KEY = "\x00server"  # row key of the server software in the installed list (never a project id)
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 SRC_STYLE = {MODRINTH: "bold green", CURSEFORGE: "bold #f16436", HANGAR: "bold #3b82f6"}
 
@@ -50,6 +55,7 @@ COMMANDS: list[tuple[str, str, bool]] = [
     ("prerelease", "beta / alpha を許可 (on|off)", True),
     ("side", "Mod 環境の用途を切り替え (client|server|none)", True),
     ("server", "サーバー本体の状態 / 導入 / 更新 (install|update)", True),
+    ("self-update", "Fern 本体を最新版に更新", False),
     ("clear", "アクティビティをクリア", False),
     ("help", "ヘルプ", False),
     ("quit", "終了", False),
@@ -136,6 +142,7 @@ class FernApp(App):
         self.root = root
         self.fern: Fern | None = None
         self.updates: dict[str, Change] = {}
+        self.server_newer: ServerInstall | None = None  # a newer build of the managed server
         self.results: list[Project] = []
         self.last_query = ""
         self.busy: dict[int, str] = {}
@@ -247,10 +254,9 @@ class FernApp(App):
             self.log_line("[dim]CurseForge API キー未設定のため Modrinth のみ使用します (/cf-key で設定)[/]")
         self.refresh_installed()
         self.query_one("#prompt", Input).focus()
-        if manifest.mods:
+        self.check_self_update()
+        if manifest.mods or manifest.server:
             self.check_updates(quiet=True)
-        if manifest.server:
-            self.check_server_update()
         elif manifest.mods_path.exists() and any(manifest.mods_path.glob("*.jar")):
             self.log_line(f"{manifest.mods_dir} フォルダに未登録の jar があります。[b]/scan[/] で取り込めます")
 
@@ -263,6 +269,11 @@ class FernApp(App):
     def _tick(self) -> None:
         self._spin = (self._spin + 1) % len(SPINNER)
         self._render_topbar()
+
+    @property
+    def _unit(self) -> str:
+        """What the installed list counts: "plugins" in plugin environments, "mods" otherwise."""
+        return "plugins" if self.fern and is_plugin_loader(self.fern.loader) else "mods"
 
     def _render_topbar(self) -> None:
         t = Text()
@@ -277,7 +288,7 @@ class FernApp(App):
                 t.append(" · ", "dim").append(self.fern.side, "bold #7aa2f7")
             if m.server:
                 t.append("  │  ", "dim").append("⚙ ", "dim").append(f"{m.server.software} {m.server.version}", "bold")
-            t.append("  │  ", "dim").append(f"{len(m.mods)} {'plugins' if self.fern.label != 'Mod' else 'mods'}", "bold")
+            t.append("  │  ", "dim").append(f"{len(m.mods)} {self._unit}", "bold")
             if self.updates:
                 t.append(f" · {len(self.updates)} updates", "bold yellow")
             t.append("  │  ", "dim").append("MR ", "dim").append("●", "green")
@@ -300,6 +311,19 @@ class FernApp(App):
         table = self.query_one("#installed", DataTable)
         current = keep or self._selected_installed_key()
         table.clear()
+        if server := self.fern.manifest.server:
+            newer = self.server_newer
+            ver = Text(server.version)
+            if newer:
+                ver.append(" → ", "dim").append(newer.version, "yellow")
+            flags = Text("server ", "bold #7aa2f7")
+            if server.release_type != "release":
+                flags.append(server.release_type, "magenta")
+            table.add_row(
+                Text("↑", "bold yellow") if newer else Text("◆", "#7aa2f7"),
+                Text(f"{server.software.capitalize()} (サーバー本体)", "bold #7aa2f7"),
+                ver, Text("—", "dim"), flags, key=SERVER_KEY,
+            )
         for m in sorted(self.fern.manifest.mods, key=lambda m: m.name.lower()):
             upd = self.updates.get(m.project_id)
             if m.disabled:
@@ -322,7 +346,8 @@ class FernApp(App):
             table.add_row(state, name, ver, Text(SOURCE_SHORT.get(m.source, "?"), SRC_STYLE.get(m.source, "")),
                           flags, key=m.project_id)
         n = len(self.fern.manifest.mods)
-        table.border_subtitle = f"{n} mods" + (f" · {len(self.updates)} ↑" if self.updates else "")
+        n_updates = len(self.updates) + (1 if self.server_newer else 0)
+        table.border_subtitle = f"{n} {self._unit}" + (f" · {n_updates} ↑" if n_updates else "")
         if current:
             try:
                 table.move_cursor(row=table.get_row_index(current))
@@ -376,6 +401,34 @@ class FernApp(App):
         except Exception:
             return None
 
+    def _server_selected(self) -> bool:
+        return bool(self.fern and self.fern.manifest.server and self._selected_installed_key() == SERVER_KEY)
+
+    def _render_server(self) -> None:
+        s = self.fern.manifest.server if self.fern else None
+        if not s:
+            return
+        t = Text()
+        t.append(f"{s.software.capitalize()}\n", "bold #c0caf5")
+        t.append(" サーバー本体 ", "reverse bold #7aa2f7").append("\n\n")
+
+        def row(label: str, value: str | Text, style: str = "") -> None:
+            t.append(label + " " * max(1, 11 - cell_len(label)), "dim")
+            t.append(value if isinstance(value, Text) else Text(value, style)).append("\n")
+
+        row("バージョン", s.version, "cyan")
+        if self.server_newer:
+            row("最新", Text(self.server_newer.version, "yellow").append("  (u で更新)", "dim"))
+        if s.release_type != "release":
+            row("種別", s.release_type, "magenta")
+        row("起動", s.launch or "-", "bold")
+        row("ファイル", ", ".join(s.files) or s.filename)
+        row("方式", "インストーラー (Java で実行)" if s.installer else "jar をダウンロード")
+        if home := server_sw.HOMEPAGES.get(s.software):
+            row("URL", Text(home, "underline #7aa2f7"))
+        t.append("\nu 更新 · d 管理対象から外す · o サイトを開く", "dim")
+        self.query_one("#details-body", Static).update(t)
+
     def selected_mod(self) -> InstalledMod | None:
         key = self._selected_installed_key()
         return self.fern.manifest.by_project(key) if (self.fern and key) else None
@@ -409,7 +462,9 @@ class FernApp(App):
                 self.load_project_details(p.source, p.id, None)
         else:
             m = self.selected_mod()
-            if m:
+            if self._server_selected():
+                self._render_server()
+            elif m:
                 self._render_project(None, m)
                 self.load_project_details(m.source, m.project_id, m.project_id)
             else:
@@ -596,6 +651,8 @@ class FernApp(App):
                     self.do_server(action)
                 else:
                     self.log_line("[yellow]使い方:[/] /server \\[install|update]  [dim](削除は CLI: fern server remove)[/]")
+            case "self-update":
+                self.check_self_update(force=True)
             case "clear":
                 self.query_one("#log", RichLog).clear()
             case "help" | "h":
@@ -695,9 +752,18 @@ class FernApp(App):
         finally:
             self._busy_end(token)
         self.updates = {c.old.project_id: c for c in plan.changes if c.kind == "update" and c.old}
+        self.server_newer = None
+        if self.fern.manifest.server:
+            try:
+                self.server_newer = await self.fern.server_update()
+            except (SourceError, FernError) as e:
+                self.log_line(f"[yellow]![/] サーバー本体: {e}")
         if self.updates:
             self.log_line(f"[yellow]↑[/] {len(self.updates)} 件の更新があります  [dim](U ですべて更新)[/]")
-        elif not quiet:
+        if self.server_newer:
+            s = self.server_newer
+            self.log_line(f"[yellow]↑[/] サーバー本体の更新があります: [b]{s.software}[/] {s.version}  [dim](一覧で選んで u)[/]")
+        if not self.updates and not self.server_newer and not quiet:
             self.log_line("[green]✓[/] すべて最新です")
         for p in plan.problems:
             self.log_line(f"[yellow]![/] {p}")
@@ -722,6 +788,24 @@ class FernApp(App):
                 self.refresh_installed()
                 return
             await self._apply_plan(plan, "↑ update", confirm=keys is None or len(plan.changes) > 1)
+
+    @work(group="ops")
+    async def confirm_remove_server(self) -> None:
+        if not self.fern or not (s := self.fern.manifest.server):
+            return
+        body = Text.assemble(("- ", "bold red"), (f"{s.software} {s.version}", "bold"), "\n",
+                             (", ".join(s.files), "dim"), ("\n\nファイルは .fern/backups/ に移動します", "dim"))
+        if not await self.push_screen_wait(ConfirmScreen("- server", body, "サーバー本体を管理対象から外しますか?")):
+            return
+        async with self.op_lock:
+            try:
+                backup = self.fern.remove_server()
+            except FernError as e:
+                self.log_line(f"[yellow]![/] {e}")
+                return
+        self.server_newer = None
+        self.log_line(f"[red]-[/] サーバー本体 {s.software} {s.version} [dim](元のファイル: {backup})[/]")
+        self.refresh_installed()
 
     @work(group="ops")
     async def confirm_remove(self, mod: InstalledMod) -> None:
@@ -766,6 +850,10 @@ class FernApp(App):
                 return
             finally:
                 self._busy_end(token)
+            if mp.server_missing:
+                for p in mp.plan.problems:
+                    self.log_line(f"[yellow]![/] {p}")
+                return
             choices = [("y", "切り替える", "disable")]
             if mp.unavailable:
                 choices = [("y", "切り替える (非対応は無効化)", "disable"),
@@ -794,6 +882,7 @@ class FernApp(App):
                 self.log_line(f"[red]-[/] {m.name}")
             self.log_line(f"[green]✓[/] [b]{mp.minecraft} / {mp.loader}[/] に切り替えました [dim](元のファイル: {res.backup})[/]")
         self.updates.clear()
+        self.server_newer = None
         self.results = []
         self.refresh_results()
         self.refresh_installed()
@@ -802,12 +891,15 @@ class FernApp(App):
         from rich.console import Group
 
         parts = [plan_renderable(mp.plan)] if (mp.plan.changes or mp.plan.problems) else []
+        if mp.server and (current := self.fern.manifest.server if self.fern else None):
+            parts.append(Text.assemble(("\n↑ サーバー本体: ", "bold yellow"), (f"{current.software} {current.version}", "dim"),
+                                       " → ", (f"{mp.server.software} {mp.server.version}", "bold")))
         if mp.unchanged:
             parts.append(Text(f"\n= そのまま使える: {', '.join(m.name for m in mp.unchanged)}", "dim"))
         if mp.unavailable:
             parts.append(Text(f"\n✗ {mp.minecraft} / {mp.loader} 用のファイルがない Mod:", "bold red"))
             parts += [Text.assemble(("  - ", "red"), m.name, (f"  {m.version}", "dim")) for m in mp.unavailable]
-        parts.append(Text("\n置き換える jar と fern.toml は .fern/backups/ に保存され、失敗時は自動で元に戻します", "dim"))
+        parts.append(Text("\n置き換えるファイルと fern.toml は .fern/backups/ に保存され、失敗時は自動で元に戻します", "dim"))
         return Group(*parts)
 
     @work(group="ops")
@@ -860,15 +952,43 @@ class FernApp(App):
         self._report_side_conflicts(conflicts)
         self._render_topbar()
 
-    @work(group="server-check")
-    async def check_server_update(self) -> None:
-        """Mention a newer server build at startup; stay quiet otherwise."""
-        try:
-            newer = await self.fern.server_update() if self.fern else None
-        except (SourceError, FernError):
+    @work(exclusive=True, group="self-update")
+    async def check_self_update(self, force: bool = False) -> None:
+        """At startup: say when a newer Fern is out (or install it, with auto-update on).
+        With ``force`` (/self-update): ask GitHub now and offer to install."""
+        if not self.fern:
             return
-        if newer:
-            self.log_line(f"[yellow]↑[/] サーバー本体の更新があります: [b]{newer.software}[/] {newer.version} [dim](/server update)[/]")
+        try:
+            release = await selfupdate.check(self.fern.client, force=force)
+        except SourceError as e:
+            if force:
+                self.log_line(f"[red]✗[/] {e}")
+            return
+        if release is None:
+            if force:
+                self.log_line(f"[green]✓[/] Fern {__version__} は最新です")
+            return
+        self.log_line(f"[yellow]↑[/] Fern [b]{release.version}[/] が出ています (現在 {__version__})  [dim]{release.page}[/]")
+        if not selfupdate.is_binary():
+            if force:
+                self.log_line(f"[dim]{selfupdate.SOURCE_HINT}[/]")
+            return
+        if not force and not self.fern.config.auto_update:
+            self.log_line("[dim]/self-update で更新できます (fern config auto-update on で自動更新)[/]")
+            return
+        if force and not await self.push_screen_wait(
+            ConfirmScreen("↑ Fern", Text(f"Fern {__version__} → {release.version}\n{selfupdate.executable()}"), "更新しますか?")
+        ):
+            return
+        token = self._busy_start(f"Fern {release.version} を取得中")
+        try:
+            path = await selfupdate.install(self.fern.client, release)
+        except SourceError as e:
+            self.log_line(f"[red]✗[/] Fern の更新に失敗しました: {e}")
+            return
+        finally:
+            self._busy_end(token)
+        self.log_line(f"[green]✓[/] Fern {release.version} に更新しました。次回起動から新しい版になります [dim]({path})[/]")
 
     @work(group="ops")
     async def do_server(self, action: str) -> None:
@@ -899,6 +1019,8 @@ class FernApp(App):
         finally:
             self._busy_end(token)
         if action == "status":
+            self.server_newer = release
+            self.refresh_installed()
             self.log_line(f"サーバー本体: {line(current)}  [dim]起動: {current.launch}[/]")
             self.log_line(f"[yellow]↑[/] 更新があります: {line(release)} [dim](/server update)[/]" if release
                           else "[green]✓[/] サーバー本体は最新です")
@@ -924,7 +1046,8 @@ class FernApp(App):
         self.log_line(f"[green]✓[/] {line(installed)} を導入しました  [dim]起動: {installed.launch}[/]")
         if action == "install" and installed.software not in ("velocity", "waterfall", "bungeecord"):
             self.log_line("[dim]初回起動後、EULA に同意する場合は eula.txt を eula=true にしてください[/]")
-        self._render_topbar()
+        self.server_newer = None
+        self.refresh_installed(keep=SERVER_KEY)
 
     @work(group="ops")
     async def do_sync(self) -> None:
@@ -973,11 +1096,18 @@ class FernApp(App):
             self.do_install([p])
 
     def action_remove_selected(self) -> None:
-        if self._table_focused() and self.view == "installed" and (m := self.selected_mod()):
+        if self._table_focused() and self.view == "installed" and self._server_selected():
+            self.confirm_remove_server()
+        elif self._table_focused() and self.view == "installed" and (m := self.selected_mod()):
             self.confirm_remove(m)
 
     def action_update_selected(self) -> None:
-        if self._table_focused() and self.view == "installed" and (m := self.selected_mod()):
+        if self._table_focused() and self.view == "installed" and self._server_selected():
+            if self.server_newer:
+                self.do_server("update")
+            else:
+                self.log_line("[dim]サーバー本体は最新です (c で再確認)[/]")
+        elif self._table_focused() and self.view == "installed" and (m := self.selected_mod()):
             if m.project_id in self.updates:
                 self.do_update([m.project_id])
             else:
@@ -991,13 +1121,24 @@ class FernApp(App):
         if self._table_focused():
             self.check_updates()
 
+    def _server_row_only(self, what: str) -> bool:
+        """True (after saying so) when the server row is selected for an action meant for mods."""
+        if self._table_focused() and self.view == "installed" and self._server_selected():
+            self.log_line(f"[dim]サーバー本体は{what}できません[/]")
+            return True
+        return False
+
     def action_pin_selected(self) -> None:
+        if self._server_row_only("固定"):
+            return
         if self._table_focused() and self.view == "installed" and (m := self.selected_mod()) and self.fern:
             self.fern.set_pinned(m.project_id, not m.pinned)
             self.log_line(f"{'📌 固定' if m.pinned else '固定解除'}: {m.name}")
             self.refresh_installed()
 
     def action_toggle_selected(self) -> None:
+        if self._server_row_only("無効化"):
+            return
         if self._table_focused() and self.view == "installed" and (m := self.selected_mod()) and self.fern:
             self.fern.toggle(m.project_id)
             self.log_line(f"{'[red]無効[/]' if m.disabled else '[green]有効[/]'}: {m.name}")
@@ -1008,6 +1149,9 @@ class FernApp(App):
             return
         if self.view == "results" and (p := self.selected_result()):
             self.open_url(p.url)
+        elif self.view == "installed" and self._server_selected():
+            if home := server_sw.HOMEPAGES.get(self.fern.manifest.server.software):
+                self.open_url(home)
         elif (m := self.selected_mod()) and (p := self.fern._projects.get((m.source, m.project_id))):
             self.open_url(p.url)
 

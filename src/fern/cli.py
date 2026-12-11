@@ -155,6 +155,28 @@ async def _server(fern: Fern, args: argparse.Namespace) -> int:
     return 0
 
 
+async def _self_update(args: argparse.Namespace) -> int:
+    from fern import selfupdate
+    from fern.sources import make_client
+
+    async with make_client() as client:
+        release = await selfupdate.check(client, force=True)
+        if release is None:
+            console.print(f"[green]✓[/] Fern {__version__} は最新です")
+            return 0
+        console.print(f"[yellow]↑[/] Fern {__version__} → [bold]{release.version}[/]  [dim]{release.page}[/]")
+        if args.check:
+            return 0
+        if not selfupdate.is_binary():
+            console.print(f"[dim]{selfupdate.SOURCE_HINT}[/]")
+            return 0
+        if not args.yes and not Confirm.ask(f"{selfupdate.executable()} を更新しますか?", default=True):
+            return 1
+        path = await selfupdate.install(client, release)
+    console.print(f"[green]✓[/] Fern {release.version} に更新しました [dim]({path})[/]")
+    return 0
+
+
 async def run(args: argparse.Namespace) -> int:
     root = Path(args.dir).resolve()
     cmd = args.command
@@ -174,12 +196,17 @@ async def run(args: argparse.Namespace) -> int:
         console.print(f"[dim]既存の{content_label(m.loader)}がある場合は `fern scan` で取り込めます ({m.mods_dir}/)[/]")
         return 0
 
+    if cmd == "self-update":
+        return await _self_update(args)
+
     if cmd == "config":
         cfg = Config.load()
         if args.key == "curseforge-key":
             cfg.curseforge_api_key = args.value or None
         elif args.key == "prerelease":
             cfg.allow_prerelease = (args.value or "").lower() in ("1", "true", "yes", "on")
+        elif args.key == "auto-update":
+            cfg.auto_update = (args.value or "").lower() in ("1", "true", "yes", "on")
         elif args.key:
             err.print(f"不明な設定: {args.key}")
             return 2
@@ -188,6 +215,7 @@ async def run(args: argparse.Namespace) -> int:
         key = cfg.curseforge_api_key
         console.print(f"curseforge-key = {'設定済み (' + key[:4] + '…)' if key else '[dim]未設定[/]'}")
         console.print(f"prerelease     = {cfg.allow_prerelease}")
+        console.print(f"auto-update    = {cfg.auto_update}  [dim](単体バイナリのみ: TUI 起動時に Fern を自動更新)[/]")
         console.print(f"[dim]{config_path()}[/]")
         return 0
 
@@ -388,8 +416,12 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("scan", help="mods / plugins フォルダ内の未登録 jar を識別して取り込む")
     sub.add_parser("sync", help="fern.toml にあって手元にないファイルをダウンロード")
 
+    s = sub.add_parser("self-update", help="Fern 本体を最新版に更新")
+    s.add_argument("--check", action="store_true", help="確認だけして更新しない")
+    s.add_argument("-y", "--yes", action="store_true")
+
     s = sub.add_parser("config", help="設定の表示・変更")
-    s.add_argument("key", nargs="?", choices=["curseforge-key", "prerelease"])
+    s.add_argument("key", nargs="?", choices=["curseforge-key", "prerelease", "auto-update"])
     s.add_argument("value", nargs="?")
     return p
 
@@ -400,6 +432,10 @@ ALIASES = {"ls": "list", "s": "search", "install": "add", "i": "add", "rm": "rem
 def main(argv: list[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
     args.command = ALIASES.get(args.command, args.command)
+    if getattr(sys, "frozen", False):
+        from fern.selfupdate import cleanup
+
+        cleanup()
     if args.command in (None, "tui"):
         from fern.tui.app import run_tui
 

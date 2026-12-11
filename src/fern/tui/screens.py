@@ -186,6 +186,7 @@ HELP_SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
         ("/prerelease on|off", "beta / alpha を許可"),
         ("/side client|server|none", "Mod 環境の用途 (合わない Mod を除外)"),
         ("/server [install|update]", "サーバー本体 (Paper / Fabric / Forge など) の状態・導入・更新"),
+        ("/self-update", "Fern 本体を最新版に更新 (単体バイナリ)"),
         ("/clear /help /quit", ""),
     ]),
     ("一覧でのキー", [
