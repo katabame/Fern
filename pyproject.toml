@@ -1,6 +1,6 @@
 [project]
 name = "fern"
-version = "0.2.0"
+version = "0.3.0"
 description = "Minecraft Mod 環境マネージャ (Modrinth / CurseForge) — TUI & CLI"
 readme = "README.md"
 authors = [
