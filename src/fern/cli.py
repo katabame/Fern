@@ -1,0 +1,258 @@
+"""Command line entry point. With no subcommand, launches the TUI."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import sys
+from pathlib import Path
+
+from rich.console import Console
+from rich.prompt import Confirm
+from rich.table import Table
+
+from fern import __version__
+from fern.config import Config, config_path
+from fern.core import Fern, FernError, Plan, init_environment
+from fern.manifest import MANIFEST_NAME, Manifest, ManifestError, find_manifest
+from fern.models import CURSEFORGE, LOADERS, MODRINTH, SOURCE_SHORT, human_count, human_size
+from fern.sources import SourceError
+
+console = Console()
+err = Console(stderr=True)
+
+
+def _load(root: Path) -> Manifest:
+    path = find_manifest(root)
+    if not path:
+        raise ManifestError(f"{MANIFEST_NAME} が見つかりません。`fern init` で環境を作成してください。")
+    return Manifest.load(path)
+
+
+def _print_plan(plan: Plan) -> None:
+    if plan.changes:
+        t = Table(box=None, pad_edge=False, header_style="bold dim")
+        t.add_column("")
+        t.add_column("Mod")
+        t.add_column("バージョン")
+        t.add_column("src")
+        t.add_column("サイズ", justify="right")
+        t.add_column("")
+        for c in plan.changes:
+            mark = "[green]+[/]" if c.kind == "install" else "[yellow]↑[/]"
+            ver = c.file.version if not c.old else f"[dim]{c.old.version}[/] → {c.file.version}"
+            note = c.reason
+            if not c.file.url:
+                note = "[red]手動ダウンロードが必要[/]"
+            elif c.file.release_type != "release":
+                note = f"[magenta]{c.file.release_type}[/] {note}"
+            t.add_row(mark, c.project.name, ver, SOURCE_SHORT[c.file.source], human_size(c.file.size), f"[dim]{note}[/]")
+        console.print(t)
+    for p in plan.problems:
+        console.print(f"[yellow]![/] {p}")
+
+
+async def _apply(fern: Fern, plan: Plan, yes: bool) -> int:
+    _print_plan(plan)
+    if not plan:
+        console.print("[dim]変更はありません[/]")
+        return 0
+    total = sum(c.file.size for c in plan.downloadable)
+    if not yes and not Confirm.ask(f"{len(plan.downloadable)} 件 ({human_size(total)}) を適用しますか?", default=True):
+        return 1
+    errors = await fern.execute(plan, lambda m: console.print(f"  [dim]{m}[/]"))
+    for c in plan.manual:
+        console.print(f"[yellow]![/] {c.project.name}: 作者が外部ダウンロードを許可していません → {c.project.url}")
+    for e in errors:
+        err.print(f"[red]✗[/] {e}")
+    return 1 if errors else 0
+
+
+async def run(args: argparse.Namespace) -> int:
+    root = Path(args.dir).resolve()
+    cmd = args.command
+
+    if cmd == "init":
+        mc, loader = args.minecraft, args.loader
+        if not mc:
+            from fern.sources import make_client
+            from fern.sources.modrinth import Modrinth
+
+            async with make_client() as client:
+                mc = (await Modrinth(client).game_versions())[0]
+            console.print(f"[dim]Minecraft バージョン未指定のため最新の {mc} を使用します[/]")
+        m = init_environment(root, args.name or root.name, mc, loader, args.mods_dir)
+        console.print(f"[green]✓[/] {m.path} を作成しました ({m.minecraft} / {m.loader})")
+        console.print("[dim]既存の Mod がある場合は `fern scan` で取り込めます[/]")
+        return 0
+
+    if cmd == "config":
+        cfg = Config.load()
+        if args.key == "curseforge-key":
+            cfg.curseforge_api_key = args.value or None
+        elif args.key == "prerelease":
+            cfg.allow_prerelease = (args.value or "").lower() in ("1", "true", "yes", "on")
+        elif args.key:
+            err.print(f"不明な設定: {args.key}")
+            return 2
+        if args.key:
+            console.print(f"[green]✓[/] {cfg.save()} に保存しました")
+        key = cfg.curseforge_api_key
+        console.print(f"curseforge-key = {'設定済み (' + key[:4] + '…)' if key else '[dim]未設定[/]'}")
+        console.print(f"prerelease     = {cfg.allow_prerelease}")
+        console.print(f"[dim]{config_path()}[/]")
+        return 0
+
+    manifest = _load(root)
+    async with Fern(manifest) as fern:
+        if cmd == "list":
+            t = Table(box=None, header_style="bold dim", title=f"{manifest.name} — {manifest.minecraft} / {manifest.loader}")
+            for col in ("Mod", "バージョン", "src", ""):
+                t.add_column(col)
+            for m in manifest.mods:
+                flags = " ".join(
+                    s for s, on in (("[cyan]pin[/]", m.pinned), ("[dim]dep[/]", m.dependency), ("[red]off[/]", m.disabled)) if on
+                )
+                t.add_row(m.name, m.version, SOURCE_SHORT.get(m.source, "?"), flags)
+            console.print(t)
+            console.print(f"[dim]{len(manifest.mods)} mods[/]")
+            return 0
+
+        if cmd == "search":
+            source = {"mr": MODRINTH, "cf": CURSEFORGE}.get(args.source or "")
+            hits, warnings = await fern.search(" ".join(args.query), source, args.limit)
+            t = Table(box=None, header_style="bold dim")
+            for col in ("src", "Mod", "slug", "DL", "概要"):
+                t.add_column(col, overflow="ellipsis", no_wrap=True, ratio=1 if col == "概要" else None)
+            for p in hits:
+                t.add_row(SOURCE_SHORT[p.source], f"[bold]{p.name}[/]", f"[dim]{p.slug}[/]", human_count(p.downloads), p.summary)
+            console.print(t)
+            for w in warnings:
+                console.print(f"[yellow]![/] {w}")
+            return 0
+
+        if cmd == "add":
+            return await _apply(fern, await fern.plan_install(args.mods), args.yes)
+
+        if cmd == "update":
+            plan = await fern.plan_updates(args.mods or None)
+            if args.check:
+                _print_plan(plan)
+                if not plan:
+                    console.print("[green]✓[/] すべて最新です")
+                return 0
+            return await _apply(fern, plan, args.yes)
+
+        if cmd == "remove":
+            for k in args.mods:
+                if (mod := manifest.find(k)) and (deps := fern.dependents(mod)):
+                    console.print(f"[yellow]![/] {mod.name} は {', '.join(d.name for d in deps)} に必要とされています")
+            res = fern.remove(args.mods)
+            for m in res.removed:
+                console.print(f"[red]-[/] {m.name}")
+            for k in res.not_found:
+                console.print(f"[yellow]![/] '{k}' はインストールされていません")
+            if res.orphans:
+                names = ", ".join(o.name for o in res.orphans)
+                if args.yes or Confirm.ask(f"不要になった依存 Mod ({names}) も削除しますか?", default=True):
+                    for m in fern.remove([o.project_id for o in res.orphans]).removed:
+                        console.print(f"[red]-[/] {m.name}")
+            return 0
+
+        if cmd in ("pin", "unpin"):
+            for k in args.mods:
+                m = fern.set_pinned(k, cmd == "pin")
+                console.print(f"{'📌' if m.pinned else '  '} {m.name} {m.version}")
+            return 0
+
+        if cmd == "toggle":
+            for k in args.mods:
+                m = fern.toggle(k)
+                console.print(f"{'[red]無効[/]' if m.disabled else '[green]有効[/]'} {m.name}")
+            return 0
+
+        if cmd == "scan":
+            res = await fern.scan(lambda msg: console.print(f"[dim]{msg}[/]"))
+            for m in res.added:
+                console.print(f"[green]+[/] {m.name} {m.version} [dim]({SOURCE_SHORT[m.source]})[/]")
+            for u in res.unknown:
+                console.print(f"[yellow]?[/] {u} [dim](不明なファイル)[/]")
+            for m in res.missing:
+                console.print(f"[red]![/] {m.filename} が見つかりません [dim](`fern sync` で再取得)[/]")
+            if not (res.added or res.unknown or res.missing):
+                console.print("[green]✓[/] mods フォルダとマニフェストは一致しています")
+            return 0
+
+        if cmd == "sync":
+            n, errors = await fern.sync(lambda msg: console.print(f"  [dim]{msg}[/]"))
+            console.print(f"[green]✓[/] {n} 件ダウンロードしました" if n else "[green]✓[/] 不足ファイルはありません")
+            for e in errors:
+                err.print(f"[red]✗[/] {e}")
+            return 1 if errors else 0
+    return 2
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="fern", description="Minecraft Mod 環境マネージャ (Modrinth / CurseForge)")
+    p.add_argument("-C", "--dir", default=".", help="環境ディレクトリ (既定: カレント)")
+    p.add_argument("-V", "--version", action="version", version=f"fern {__version__}")
+    sub = p.add_subparsers(dest="command", metavar="<command>")
+
+    s = sub.add_parser("init", help="この場所に環境 (fern.toml) を作成")
+    s.add_argument("-m", "--minecraft", help="Minecraft バージョン (既定: 最新リリース)")
+    s.add_argument("-l", "--loader", choices=LOADERS, default="fabric")
+    s.add_argument("-n", "--name")
+    s.add_argument("--mods-dir", default="mods")
+
+    sub.add_parser("tui", help="TUI を起動 (既定)")
+    sub.add_parser("list", aliases=["ls"], help="インストール済み Mod の一覧")
+
+    s = sub.add_parser("search", aliases=["s"], help="Mod を検索 (Modrinth → CurseForge)")
+    s.add_argument("query", nargs="+")
+    s.add_argument("-s", "--source", choices=["mr", "cf"])
+    s.add_argument("-n", "--limit", type=int, default=15)
+
+    s = sub.add_parser("add", aliases=["install", "i"], help="Mod を追加 (slug / 名前 / URL / mr:slug / cf:slug)")
+    s.add_argument("mods", nargs="+")
+    s.add_argument("-y", "--yes", action="store_true")
+
+    s = sub.add_parser("remove", aliases=["rm"], help="Mod を削除")
+    s.add_argument("mods", nargs="+")
+    s.add_argument("-y", "--yes", action="store_true")
+
+    s = sub.add_parser("update", aliases=["up"], help="Mod を更新")
+    s.add_argument("mods", nargs="*")
+    s.add_argument("-c", "--check", action="store_true", help="確認のみ")
+    s.add_argument("-y", "--yes", action="store_true")
+
+    for name, desc in (("pin", "バージョンを固定"), ("unpin", "固定を解除"), ("toggle", "有効/無効を切り替え")):
+        sub.add_parser(name, help=desc).add_argument("mods", nargs="+")
+
+    sub.add_parser("scan", help="mods フォルダ内の未登録 jar を識別して取り込む")
+    sub.add_parser("sync", help="fern.toml にあって手元にないファイルをダウンロード")
+
+    s = sub.add_parser("config", help="設定の表示・変更")
+    s.add_argument("key", nargs="?", choices=["curseforge-key", "prerelease"])
+    s.add_argument("value", nargs="?")
+    return p
+
+
+ALIASES = {"ls": "list", "s": "search", "install": "add", "i": "add", "rm": "remove", "up": "update"}
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = build_parser().parse_args(argv)
+    args.command = ALIASES.get(args.command, args.command)
+    if args.command in (None, "tui"):
+        from fern.tui.app import run_tui
+
+        run_tui(Path(args.dir).resolve())
+        return
+    try:
+        code = asyncio.run(run(args))
+    except (FernError, ManifestError, SourceError) as e:
+        err.print(f"[red]error:[/] {e}")
+        code = 1
+    except KeyboardInterrupt:
+        code = 130
+    sys.exit(code)

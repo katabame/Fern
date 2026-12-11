@@ -1,0 +1,140 @@
+Screen {
+    layout: vertical;
+}
+
+.panel {
+    border: round $primary 50%;
+    border-title-color: $accent;
+    border-title-style: bold;
+    border-subtitle-color: $text-muted;
+    background: $background;
+}
+
+.panel:focus, .panel:focus-within {
+    border: round $accent;
+}
+
+#topbar {
+    height: 1;
+    background: $panel;
+}
+
+#body {
+    height: 1fr;
+}
+
+#left {
+    width: 3fr;
+}
+
+#left > DataTable {
+    height: 1fr;
+    scrollbar-size-vertical: 1;
+    overflow-x: hidden;
+}
+
+DataTable > .datatable--header {
+    background: $background;
+    color: $text-muted;
+    text-style: bold;
+}
+
+#details {
+    width: 2fr;
+    min-width: 36;
+    padding: 0 1;
+    scrollbar-size-vertical: 1;
+}
+
+#log {
+    height: 9;
+    padding: 0 1;
+    scrollbar-size-vertical: 1;
+}
+
+#suggest {
+    height: auto;
+    max-height: 10;
+    border: none;
+    margin: 0 1;
+    padding: 0 1;
+    background: $surface;
+}
+
+#prompt-box {
+    height: 3;
+    border: round $secondary;
+    border-title-color: $secondary;
+}
+
+#prompt-box:focus-within {
+    border: round $accent;
+    border-title-color: $accent;
+}
+
+#prompt-mark {
+    width: 2;
+    padding: 0 0 0 1;
+    color: $accent;
+    text-style: bold;
+}
+
+#prompt {
+    border: none;
+    height: 1;
+    padding: 0 1;
+    background: $background;
+}
+
+#prompt:focus {
+    border: none;
+}
+
+#hints {
+    height: 1;
+    padding: 0 1;
+}
+
+ConfirmScreen, InitScreen, HelpScreen {
+    align: center middle;
+    background: $background 60%;
+}
+
+#dialog {
+    width: 80%;
+    max-width: 100;
+    height: auto;
+    max-height: 80%;
+    padding: 1 2;
+    border: round $accent;
+}
+
+#dialog-body {
+    height: auto;
+    max-height: 30;
+    margin-bottom: 1;
+}
+
+#dialog.init {
+    width: 60;
+}
+
+#dialog.init Label {
+    margin-top: 1;
+    color: $text-muted;
+}
+
+#init-buttons {
+    height: auto;
+    margin-top: 1;
+    align: right middle;
+}
+
+#init-buttons Button {
+    margin-left: 1;
+}
+
+#dialog.help {
+    width: 90;
+    height: 80%;
+}

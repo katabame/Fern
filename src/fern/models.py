@@ -1,0 +1,71 @@
+"""Source-independent data types."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+MODRINTH = "modrinth"
+CURSEFORGE = "curseforge"
+SOURCE_SHORT = {MODRINTH: "MR", CURSEFORGE: "CF"}
+LOADERS = ("fabric", "forge", "neoforge", "quilt")
+
+
+@dataclass
+class Project:
+    source: str
+    id: str
+    slug: str
+    name: str
+    summary: str = ""
+    author: str = ""
+    downloads: int = 0
+    url: str = ""
+    categories: list[str] = field(default_factory=list)
+    updated: str = ""
+    client_side: str = ""
+    server_side: str = ""
+
+
+@dataclass
+class Dependency:
+    source: str
+    project_id: str
+    required: bool = True
+    version_id: str | None = None
+
+
+@dataclass
+class ModFile:
+    """A concrete downloadable version of a project."""
+
+    source: str
+    project_id: str
+    version_id: str
+    version: str
+    filename: str
+    url: str | None
+    sha1: str | None
+    size: int = 0
+    release_type: str = "release"
+    published: str = ""
+    game_versions: list[str] = field(default_factory=list)
+    loaders: list[str] = field(default_factory=list)
+    dependencies: list[Dependency] = field(default_factory=list)
+    # filled in by the resolver so the UI can show something meaningful
+    project: Project | None = None
+
+
+def human_count(n: int) -> str:
+    for unit, div in (("B", 1_000_000_000), ("M", 1_000_000), ("k", 1_000)):
+        if n >= div:
+            return f"{n / div:.1f}{unit}"
+    return str(n)
+
+
+def human_size(n: int) -> str:
+    size = float(n)
+    for unit in ("B", "KiB", "MiB", "GiB"):
+        if size < 1024 or unit == "GiB":
+            return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024
+    return f"{n} B"

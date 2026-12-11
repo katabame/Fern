@@ -1,0 +1,557 @@
+"""Core operations on a mod environment: search, resolve, install, update, remove, scan, sync.
+
+Source priority: Modrinth is always tried first. CurseForge is only used when Modrinth has
+no matching project or no file compatible with the environment, or when explicitly requested.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import re
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import httpx
+
+from fern.config import Config
+from fern.hashing import curseforge_fingerprint, sha1_file
+from fern.manifest import MANIFEST_NAME, InstalledMod, Manifest
+from fern.models import CURSEFORGE, MODRINTH, ModFile, Project
+from fern.sources import SourceError, make_client
+from fern.sources.curseforge import CurseForge
+from fern.sources.modrinth import Modrinth
+
+Progress = Callable[[str], None]
+
+_PREFIXES = {"mr": MODRINTH, "modrinth": MODRINTH, "cf": CURSEFORGE, "curseforge": CURSEFORGE}
+_URL_PATTERNS = [
+    (re.compile(r"modrinth\.com/(?:mod|plugin|datapack)/([^/?#]+)"), MODRINTH),
+    (re.compile(r"curseforge\.com/minecraft/mc-mods/([^/?#]+)"), CURSEFORGE),
+]
+
+
+class FernError(Exception):
+    pass
+
+
+@dataclass
+class Change:
+    kind: str  # "install" | "update"
+    file: ModFile
+    project: Project
+    old: InstalledMod | None = None
+    dependency: bool = False
+    reason: str = ""
+    depends_on: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Plan:
+    changes: list[Change] = field(default_factory=list)
+    problems: list[str] = field(default_factory=list)
+
+    @property
+    def downloadable(self) -> list[Change]:
+        return [c for c in self.changes if c.file.url]
+
+    @property
+    def manual(self) -> list[Change]:
+        return [c for c in self.changes if not c.file.url]
+
+    def __bool__(self) -> bool:
+        return bool(self.changes)
+
+
+@dataclass
+class ScanResult:
+    added: list[InstalledMod] = field(default_factory=list)
+    unknown: list[str] = field(default_factory=list)
+    missing: list[InstalledMod] = field(default_factory=list)
+
+
+@dataclass
+class RemoveResult:
+    removed: list[InstalledMod] = field(default_factory=list)
+    orphans: list[InstalledMod] = field(default_factory=list)
+    not_found: list[str] = field(default_factory=list)
+
+
+def init_environment(root: Path, name: str, minecraft: str, loader: str, mods_dir: str = "mods") -> Manifest:
+    path = root / MANIFEST_NAME
+    if path.exists():
+        raise FernError(f"{path} は既に存在します")
+    m = Manifest(path=path, name=name, minecraft=minecraft, loader=loader, mods_dir=mods_dir)
+    m.mods_path.mkdir(parents=True, exist_ok=True)
+    m.save()
+    return m
+
+
+class Fern:
+    def __init__(self, manifest: Manifest, config: Config | None = None, client: httpx.AsyncClient | None = None):
+        self.manifest = manifest
+        self.config = config or Config.load()
+        self.client = client or make_client()
+        self.mr = Modrinth(self.client)
+        self.cf = CurseForge(self.client, self.config.curseforge_api_key)
+        self._projects: dict[tuple[str, str], Project] = {}
+        self._sem = asyncio.Semaphore(8)
+
+    async def close(self) -> None:
+        await self.client.aclose()
+
+    async def __aenter__(self) -> "Fern":
+        return self
+
+    async def __aexit__(self, *exc) -> None:
+        await self.close()
+
+    @property
+    def mc(self) -> str:
+        return self.manifest.minecraft
+
+    @property
+    def loader(self) -> str:
+        return self.manifest.loader
+
+    def src(self, name: str) -> Modrinth | CurseForge:
+        return self.mr if name == MODRINTH else self.cf
+
+    # ------------------------------------------------------------------ search
+
+    async def search(self, query: str, source: str | None = None, limit: int = 20) -> tuple[list[Project], list[str]]:
+        """Modrinth results first, then CurseForge results that aren't already on Modrinth."""
+        warnings: list[str] = []
+        results: list[Project] = []
+        if source in (None, MODRINTH):
+            try:
+                results += await self.mr.search(query, self.mc, self.loader, limit)
+            except SourceError as e:
+                warnings.append(str(e))
+        if source in (None, CURSEFORGE):
+            if self.cf.available:
+                try:
+                    seen = {_norm(p.slug) for p in results} | {_norm(p.name) for p in results}
+                    for p in await self.cf.search(query, self.mc, self.loader, limit):
+                        if _norm(p.slug) not in seen and _norm(p.name) not in seen:
+                            results.append(p)
+                except SourceError as e:
+                    warnings.append(str(e))
+            elif source == CURSEFORGE:
+                warnings.append("CurseForge API キーが未設定です")
+        for p in results:
+            self._projects[(p.source, p.id)] = p
+        return results, warnings
+
+    async def project(self, source: str, project_id: str) -> Project | None:
+        key = (source, project_id)
+        if key not in self._projects:
+            p = await self.src(source).get_project(project_id)
+            if p is None:
+                return None
+            self._projects[key] = p
+            self._projects[(source, p.id)] = p
+        return self._projects[key]
+
+    async def resolve(self, ref: str) -> tuple[Project, bool]:
+        """Turn a user reference into a project. Returns (project, explicit_source)."""
+        ref = ref.strip()
+        for pattern, source in _URL_PATTERNS:
+            if m := pattern.search(ref):
+                p = await self.project(source, m.group(1))
+                if not p:
+                    raise FernError(f"{ref} が見つかりません")
+                return p, True
+        if ":" in ref and (prefix := ref.split(":", 1)[0].lower()) in _PREFIXES:
+            source, ident = _PREFIXES[prefix], ref.split(":", 1)[1]
+            p = await self.project(source, ident)
+            if not p:
+                raise FernError(f"{ref} が見つかりません")
+            return p, True
+
+        # Modrinth first: exact slug/id, then exact name match in search
+        mr_hits: list[Project] = []
+        try:
+            if p := await self.project(MODRINTH, ref):
+                return p, False
+            mr_hits = await self.mr.search(ref, self.mc, self.loader, 10)
+            if p := _exact(ref, mr_hits):
+                return p, False
+        except SourceError:
+            pass
+        cf_hits: list[Project] = []
+        if self.cf.available:
+            if p := await self.cf.get_project(ref):
+                return p, False
+            cf_hits = await self.cf.search(ref, self.mc, self.loader, 10)
+            if p := _exact(ref, cf_hits):
+                return p, False
+        if mr_hits:
+            return mr_hits[0], False
+        if cf_hits:
+            return cf_hits[0], False
+        raise FernError(f"'{ref}' に一致する Mod が見つかりません")
+
+    # --------------------------------------------------------------- versions
+
+    async def pick_file(self, project: Project) -> ModFile | None:
+        async with self._sem:
+            if project.source == MODRINTH:
+                files = await self.mr.list_files(project.id, self.mc, self.loader)
+            else:
+                files = await self.cf.list_files(project.id, self.mc, self.loader)
+        if not files:
+            return None
+        if not self.config.allow_prerelease:
+            releases = [f for f in files if f.release_type == "release"]
+            if releases:
+                return releases[0]
+        return files[0]
+
+    async def _curseforge_alternative(self, project: Project) -> Project | None:
+        if not self.cf.available:
+            return None
+        try:
+            if p := await self.cf.get_project(project.slug):
+                return p
+            return _exact(project.name, await self.cf.search(project.name, self.mc, self.loader, 5))
+        except SourceError:
+            return None
+
+    # ------------------------------------------------------------------ install
+
+    async def plan_install(self, refs: list[str | Project]) -> Plan:
+        plan = Plan()
+        for ref in refs:
+            try:
+                if isinstance(ref, Project):
+                    project, explicit = ref, False
+                else:
+                    project, explicit = await self.resolve(ref)
+            except (FernError, SourceError) as e:
+                plan.problems.append(str(e))
+                continue
+            if self._installed_match(project):
+                plan.problems.append(f"{project.name} は既にインストールされています")
+                continue
+            if any(c.project.id == project.id for c in plan.changes):
+                continue
+            file = await self.pick_file(project)
+            if file is None and project.source == MODRINTH and not explicit:
+                if alt := await self._curseforge_alternative(project):
+                    if alt_file := await self.pick_file(alt):
+                        project, file = alt, alt_file
+            if file is None:
+                plan.problems.append(f"{project.name}: {self.mc} / {self.loader} 対応のファイルがありません")
+                continue
+            file.project = project
+            plan.changes.append(Change("install", file, project))
+        await self._expand_dependencies(plan)
+        return plan
+
+    def _installed_match(self, project: Project) -> InstalledMod | None:
+        if m := self.manifest.by_project(project.id):
+            return m
+        slug = _norm(project.slug)
+        return next((m for m in self.manifest.mods if _norm(m.slug) == slug), None)
+
+    async def _expand_dependencies(self, plan: Plan) -> None:
+        queue = list(plan.changes)
+        while queue:
+            change = queue.pop(0)
+            for dep in change.file.dependencies:
+                if not dep.required:
+                    continue
+                try:
+                    dep_file: ModFile | None = None
+                    project_id = dep.project_id
+                    if not project_id and dep.version_id and dep.source == MODRINTH:
+                        dep_file = await self.mr.get_file(dep.version_id)
+                        if not dep_file:
+                            continue
+                        project_id = dep_file.project_id
+                    project = await self.project(dep.source, project_id)
+                    if project is None:
+                        plan.problems.append(f"{change.project.name} の依存 {project_id} が見つかりません")
+                        continue
+                    if inst := self._installed_match(project):
+                        change.depends_on.append(inst.project_id)
+                        continue
+                    planned = next((c for c in plan.changes if _norm(c.project.slug) == _norm(project.slug)), None)
+                    if planned:
+                        change.depends_on.append(planned.project.id)
+                        continue
+                    if dep_file is None or self.mc not in dep_file.game_versions:
+                        dep_file = await self.pick_file(project)
+                    if dep_file is None:
+                        plan.problems.append(
+                            f"{change.project.name} の依存 {project.name} に {self.mc} / {self.loader} 対応ファイルがありません"
+                        )
+                        continue
+                    dep_file.project = project
+                    new = Change("install", dep_file, project, dependency=True, reason=f"{change.project.name} の依存")
+                    plan.changes.append(new)
+                    change.depends_on.append(project.id)
+                    queue.append(new)
+                except SourceError as e:
+                    plan.problems.append(str(e))
+
+    # ------------------------------------------------------------------ updates
+
+    async def plan_updates(self, keys: list[str] | None = None) -> Plan:
+        plan = Plan()
+        if keys:
+            mods = []
+            for k in keys:
+                if m := self.manifest.find(k):
+                    mods.append(m)
+                else:
+                    plan.problems.append(f"'{k}' はインストールされていません")
+        else:
+            mods = [m for m in self.manifest.mods if not m.pinned]
+
+        # Fast path: ask Modrinth in one request which hashes are already current.
+        current: set[str] = set()
+        mr_hashes = [m.sha1 for m in mods if m.source == MODRINTH and m.sha1]
+        try:
+            latest = await self.mr.latest_by_hash(mr_hashes, self.mc, self.loader)
+            current = {h for h, f in latest.items() if any(m.sha1 == h and m.version_id == f.version_id for m in mods)}
+        except SourceError as e:
+            plan.problems.append(str(e))
+
+        async def check(mod: InstalledMod) -> Change | None:
+            if mod.sha1 in current:
+                return None
+            try:
+                project = await self.project(mod.source, mod.project_id)
+                if not project:
+                    plan.problems.append(f"{mod.name}: プロジェクトが見つかりません")
+                    return None
+                file = await self.pick_file(project)
+            except SourceError as e:
+                plan.problems.append(f"{mod.name}: {e}")
+                return None
+            if not file or file.version_id == mod.version_id:
+                return None
+            if mod.published and file.published and file.published <= mod.published:
+                return None  # never downgrade (e.g. installed beta is newer than latest release)
+            file.project = project
+            return Change("update", file, project, old=mod, dependency=mod.dependency)
+
+        results = await asyncio.gather(*(check(m) for m in mods))
+        plan.changes = [c for c in results if c]
+        await self._expand_dependencies(plan)
+        return plan
+
+    # ------------------------------------------------------------------ execute
+
+    async def execute(self, plan: Plan, progress: Progress | None = None) -> list[str]:
+        """Download and apply a plan. Returns error messages (empty on full success)."""
+        say = progress or (lambda _msg: None)
+        mods_path = self.manifest.mods_path
+        mods_path.mkdir(parents=True, exist_ok=True)
+        errors: list[str] = []
+        dl_sem = asyncio.Semaphore(4)
+
+        async def apply(change: Change) -> None:
+            f = change.file
+            async with dl_sem:
+                say(f"↓ {change.project.name} {f.version}")
+                try:
+                    await self._download(f.url, mods_path / f.filename, f.sha1)  # type: ignore[arg-type]
+                except FernError as e:
+                    errors.append(f"{change.project.name}: {e}")
+                    return
+            old = change.old
+            disabled = bool(old and old.disabled)
+            if old:
+                old_path = mods_path / old.disk_name
+                if old.filename != f.filename and old_path.exists():
+                    old_path.unlink()
+                self.manifest.mods.remove(old)
+            if disabled:
+                (mods_path / f.filename).rename(mods_path / (f.filename + ".disabled"))
+            depends_on = sorted(set(change.depends_on) | (set(old.depends_on) if old else set()))
+            self.manifest.mods.append(
+                InstalledMod(
+                    slug=change.project.slug,
+                    name=change.project.name,
+                    source=f.source,
+                    project_id=f.project_id,
+                    version_id=f.version_id,
+                    version=f.version,
+                    filename=f.filename,
+                    url=f.url,
+                    sha1=f.sha1,
+                    published=f.published,
+                    pinned=bool(old and old.pinned),
+                    disabled=disabled,
+                    dependency=change.dependency,
+                    depends_on=depends_on,
+                )
+            )
+            say(f"✓ {change.project.name} {f.version}")
+
+        await asyncio.gather(*(apply(c) for c in plan.downloadable))
+        self.manifest.save()
+        return errors
+
+    async def _download(self, url: str, dest: Path, sha1: str | None) -> None:
+        tmp = dest.with_name(f".{dest.name}.part")
+        h = hashlib.sha1()
+        try:
+            async with self.client.stream("GET", url) as r:
+                if r.status_code >= 400:
+                    raise FernError(f"ダウンロード失敗 (HTTP {r.status_code})")
+                with tmp.open("wb") as out:
+                    async for chunk in r.aiter_bytes(1 << 16):
+                        out.write(chunk)
+                        h.update(chunk)
+        except httpx.HTTPError as e:
+            tmp.unlink(missing_ok=True)
+            raise FernError(f"ダウンロード失敗: {e}") from e
+        if sha1 and h.hexdigest() != sha1.lower():
+            tmp.unlink(missing_ok=True)
+            raise FernError("ハッシュが一致しません")
+        tmp.replace(dest)
+
+    # ------------------------------------------------------------------ remove
+
+    def remove(self, keys: list[str]) -> RemoveResult:
+        res = RemoveResult()
+        for k in keys:
+            mod = self.manifest.find(k)
+            if not mod:
+                res.not_found.append(k)
+                continue
+            (self.manifest.mods_path / mod.disk_name).unlink(missing_ok=True)
+            self.manifest.mods.remove(mod)
+            res.removed.append(mod)
+        res.orphans = self.orphans()
+        self.manifest.save()
+        return res
+
+    def orphans(self) -> list[InstalledMod]:
+        needed = {pid for m in self.manifest.mods for pid in m.depends_on}
+        return [m for m in self.manifest.mods if m.dependency and m.project_id not in needed]
+
+    def dependents(self, mod: InstalledMod) -> list[InstalledMod]:
+        return [m for m in self.manifest.mods if mod.project_id in m.depends_on]
+
+    # ------------------------------------------------------------ pin / toggle
+
+    def set_pinned(self, key: str, pinned: bool) -> InstalledMod:
+        mod = self._require(key)
+        mod.pinned = pinned
+        self.manifest.save()
+        return mod
+
+    def toggle(self, key: str) -> InstalledMod:
+        mod = self._require(key)
+        src = self.manifest.mods_path / mod.disk_name
+        mod.disabled = not mod.disabled
+        if src.exists():
+            src.rename(self.manifest.mods_path / mod.disk_name)
+        self.manifest.save()
+        return mod
+
+    def _require(self, key: str) -> InstalledMod:
+        mod = self.manifest.find(key)
+        if not mod:
+            raise FernError(f"'{key}' はインストールされていません")
+        return mod
+
+    # -------------------------------------------------------------- scan / sync
+
+    async def scan(self, progress: Progress | None = None) -> ScanResult:
+        """Register jars in the mods folder that aren't in the manifest yet."""
+        say = progress or (lambda _msg: None)
+        res = ScanResult()
+        mods_path = self.manifest.mods_path
+        known = {m.disk_name for m in self.manifest.mods}
+        res.missing = [m for m in self.manifest.mods if not (mods_path / m.disk_name).exists()]
+        if not mods_path.exists():
+            return res
+        jars = sorted(
+            p for p in mods_path.iterdir()
+            if p.is_file() and p.name not in known and (p.name.endswith(".jar") or p.name.endswith(".jar.disabled"))
+        )
+        if not jars:
+            return res
+        say(f"{len(jars)} 個の未登録ファイルを照合中 (Modrinth)…")
+        sha1s = {p: await asyncio.to_thread(sha1_file, p) for p in jars}
+        matched: dict[Path, ModFile] = {}
+        try:
+            by_hash = await self.mr.identify(list(sha1s.values()))
+            matched = {p: by_hash[h] for p, h in sha1s.items() if h in by_hash}
+        except SourceError as e:
+            say(str(e))
+        rest = [p for p in jars if p not in matched]
+        if rest and self.cf.available:
+            say(f"{len(rest)} 個を CurseForge で照合中…")
+            fps = {p: await asyncio.to_thread(curseforge_fingerprint, p) for p in rest}
+            try:
+                by_fp = await self.cf.identify(list(fps.values()))
+                matched |= {p: by_fp[fp] for p, fp in fps.items() if fp in by_fp}
+            except SourceError as e:
+                say(str(e))
+
+        for p, f in matched.items():
+            project = await self.project(f.source, f.project_id)
+            if not project or self.manifest.by_project(f.project_id):
+                res.unknown.append(p.name)
+                continue
+            disabled = p.name.endswith(".disabled")
+            mod = InstalledMod(
+                slug=project.slug,
+                name=project.name,
+                source=f.source,
+                project_id=f.project_id,
+                version_id=f.version_id,
+                version=f.version,
+                filename=p.name.removesuffix(".disabled"),
+                url=f.url,
+                sha1=sha1s[p],
+                published=f.published,
+                disabled=disabled,
+                depends_on=[d.project_id for d in f.dependencies if d.required and d.project_id],
+            )
+            self.manifest.mods.append(mod)
+            res.added.append(mod)
+        res.unknown += [p.name for p in jars if p not in matched]
+        self.manifest.save()
+        return res
+
+    async def sync(self, progress: Progress | None = None) -> tuple[int, list[str]]:
+        """Download every manifest entry whose file is missing (e.g. after cloning fern.toml)."""
+        say = progress or (lambda _msg: None)
+        mods_path = self.manifest.mods_path
+        mods_path.mkdir(parents=True, exist_ok=True)
+        missing = [m for m in self.manifest.mods if not (mods_path / m.disk_name).exists()]
+        errors: list[str] = []
+        sem = asyncio.Semaphore(4)
+
+        async def fetch(m: InstalledMod) -> None:
+            if not m.url:
+                errors.append(f"{m.name}: 配布元が直接ダウンロードを許可していません。手動で {m.filename} を配置してください")
+                return
+            async with sem:
+                say(f"↓ {m.name} {m.version}")
+                try:
+                    await self._download(m.url, mods_path / m.disk_name, m.sha1)
+                    say(f"✓ {m.name}")
+                except FernError as e:
+                    errors.append(f"{m.name}: {e}")
+
+        await asyncio.gather(*(fetch(m) for m in missing))
+        return len(missing) - len(errors), errors
+
+
+def _norm(s: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", s.lower())
+
+
+def _exact(query: str, hits: list[Project]) -> Project | None:
+    q = _norm(query)
+    return next((p for p in hits if _norm(p.slug) == q or _norm(p.name) == q), None)

@@ -1,0 +1,171 @@
+"""Modal screens: confirmation, environment setup, help."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from rich.console import Group, RenderableType
+from rich.table import Table
+from rich.text import Text
+from textual.app import ComposeResult
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.screen import ModalScreen
+from textual.widgets import Button, Input, Label, Select, Static
+
+from fern.core import Plan
+from fern.models import LOADERS, SOURCE_SHORT, human_size
+
+
+def plan_renderable(plan: Plan) -> RenderableType:
+    t = Table(box=None, pad_edge=False, expand=True, show_header=False)
+    t.add_column(width=1)
+    t.add_column(ratio=2, no_wrap=True, overflow="ellipsis")
+    t.add_column(ratio=3, no_wrap=True, overflow="ellipsis")
+    t.add_column(width=2)
+    t.add_column(justify="right", width=9)
+    for c in plan.changes:
+        mark = Text("+", "bold green") if c.kind == "install" else Text("↑", "bold yellow")
+        name = Text(c.project.name, "bold")
+        if c.dependency and c.kind == "install":
+            name.append("  dep", "dim")
+        ver = Text()
+        if c.old:
+            ver.append(c.old.version, "dim").append(" → ")
+        ver.append(c.file.version, "cyan")
+        if c.file.release_type != "release":
+            ver.append(f" {c.file.release_type}", "magenta")
+        if not c.file.url:
+            ver = Text("手動ダウンロードが必要", "red")
+        t.add_row(mark, name, ver, SOURCE_SHORT[c.file.source], human_size(c.file.size))
+    parts: list[RenderableType] = [t]
+    for p in plan.problems:
+        parts.append(Text.assemble(("! ", "yellow"), p))
+    return Group(*parts)
+
+
+class ConfirmScreen(ModalScreen[bool]):
+    BINDINGS = [
+        Binding("y,enter", "answer(True)", "はい"),
+        Binding("n,escape", "answer(False)", "いいえ"),
+    ]
+
+    def __init__(self, title: str, body: RenderableType, question: str = "適用しますか?") -> None:
+        super().__init__()
+        self._title, self._body, self._question = title, body, question
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="dialog", classes="panel") as v:
+            v.border_title = self._title
+            with VerticalScroll(id="dialog-body"):
+                yield Static(self._body)
+            yield Label(Text.assemble(self._question + "  ", ("[Y]", "bold green"), "es / ", ("[N]", "bold red"), "o"))
+
+    def action_answer(self, value: bool) -> None:
+        self.dismiss(value)
+
+
+class InitScreen(ModalScreen[dict | None]):
+    """First-run setup when the directory has no fern.toml."""
+
+    BINDINGS = [Binding("escape", "cancel", "キャンセル")]
+
+    def __init__(self, root: Path, versions: list[str]) -> None:
+        super().__init__()
+        self.root, self.versions = root, versions
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="dialog", classes="panel init") as v:
+            v.border_title = "🌿 新しい Mod 環境"
+            yield Static(Text.assemble(("場所  ", "dim"), str(self.root)), id="init-path")
+            yield Label("名前")
+            yield Input(self.root.name, id="init-name")
+            yield Label("Minecraft バージョン")
+            yield Select(
+                [(v, v) for v in self.versions] or [("1.21.1", "1.21.1")],
+                value=self.versions[0] if self.versions else "1.21.1",
+                allow_blank=False,
+                id="init-mc",
+            )
+            yield Label("Mod ローダー")
+            yield Select([(l, l) for l in LOADERS], value="fabric", allow_blank=False, id="init-loader")
+            yield Label("mods フォルダ")
+            yield Input("mods", id="init-mods")
+            with Horizontal(id="init-buttons"):
+                yield Button("作成", variant="success", id="init-ok")
+                yield Button("終了", id="init-cancel")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "init-cancel":
+            self.dismiss(None)
+            return
+        self.dismiss(
+            {
+                "name": self.query_one("#init-name", Input).value.strip() or self.root.name,
+                "minecraft": str(self.query_one("#init-mc", Select).value),
+                "loader": str(self.query_one("#init-loader", Select).value),
+                "mods_dir": self.query_one("#init-mods", Input).value.strip() or "mods",
+            }
+        )
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+HELP_SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
+    ("プロンプト", [
+        ("テキスト + Enter", "Mod を検索 (Modrinth → CurseForge)"),
+        ("/", "コマンド一覧 (Tab で補完, ↑↓ で選択)"),
+        ("↑ / ↓", "入力履歴"),
+    ]),
+    ("コマンド", [
+        ("/add <mod>", "Mod を追加 (slug / 名前 / URL / mr:x / cf:x, 依存も自動追加)"),
+        ("/remove <mod>", "Mod を削除"),
+        ("/update [mod]", "更新 (引数なしで全て)"),
+        ("/check", "更新を確認"),
+        ("/pin /unpin <mod>", "バージョン固定 / 解除"),
+        ("/toggle <mod>", "有効 / 無効 (.disabled)"),
+        ("/scan", "mods フォルダの未登録 jar を識別して取り込む"),
+        ("/sync", "fern.toml にあって手元にない jar を取得"),
+        ("/cf-key <KEY>", "CurseForge API キーを設定"),
+        ("/prerelease on|off", "beta / alpha を許可"),
+        ("/clear /help /quit", ""),
+    ]),
+    ("一覧でのキー", [
+        ("Enter / a", "検索結果を追加"),
+        ("d / Del", "削除"),
+        ("u / U", "選択中を更新 / すべて更新"),
+        ("c", "更新を確認"),
+        ("p", "固定の切り替え"),
+        ("Space", "有効 / 無効"),
+        ("o", "ブラウザで開く"),
+        ("1 / 2", "インストール済み / 検索結果"),
+        ("Tab", "パネル移動"),
+        ("i または /", "プロンプトへ"),
+        ("Esc", "一覧へ戻る"),
+        ("q", "終了"),
+    ]),
+]
+
+
+def help_renderable() -> RenderableType:
+    t = Table.grid(padding=(0, 2))
+    t.add_column(style="bold #7aa2f7", no_wrap=True)
+    t.add_column()
+    for i, (title, rows) in enumerate(HELP_SECTIONS):
+        if i:
+            t.add_row("", "")
+        t.add_row(Text(title, "bold #ff9e64"), "")
+        for key, desc in rows:
+            t.add_row(key, desc)
+    return t
+
+
+class HelpScreen(ModalScreen[None]):
+    BINDINGS = [Binding("escape,q,question_mark", "app.pop_screen", "閉じる")]
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll(id="dialog", classes="panel help") as v:
+            v.border_title = "? help"
+            v.border_subtitle = "esc で閉じる"
+            yield Static(help_renderable())

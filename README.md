@@ -1,0 +1,84 @@
+# 🌿 Fern
+
+ターミナルで Minecraft の Mod 環境を管理するツールです。btop 風のパネル UI と、Claude Code 風のプロンプト（スラッシュコマンド補完つき）で操作します。
+
+- **Mod ソース**: Modrinth を優先し、見つからないときや対応ファイルがないときだけ CurseForge を使います
+- **依存関係**: 必須の依存 Mod を自動で追加し、不要になった依存は削除時に提案します
+- **更新**: 一括チェックと更新。バージョンの固定 (pin) もできます。ダウングレードはしません
+- **既存環境の取り込み**: `mods/` にある jar を、SHA-1 (Modrinth) と fingerprint (CurseForge) で識別します
+- **共有**: `fern.toml` を配れば、`fern sync` で同じ環境を再現できます
+- 対応ローダー: Fabric / Forge / NeoForge / Quilt（Quilt 環境では Fabric 用 Mod も対象になります）
+
+## インストール
+
+```sh
+uv tool install .        # または: uv run fern
+```
+
+## 使い方
+
+```sh
+cd ~/.minecraft          # インスタンスやサーバーのディレクトリ
+fern                     # TUI を起動 (fern.toml がなければ初期設定画面が出ます)
+```
+
+### TUI
+
+```
+ 🌿 fern v0.1.0 │ My Pack │ Minecraft 1.21.1 · fabric │ 42 mods · 3 updates │ MR ● CF ●
+╭¹ installed ───────────────────────╮╭³ details ───────────────────────╮
+│ ● Sodium        0.6.0       MR    ││ Sodium                          │
+│ ↑ Iris Shaders  1.8.0 → 1.8.1 MR  ││  MR   by jellysquid3  ⬇ 262M   │
+│ ○ Lithium       0.14        MR off││ ...                             │
+╰───────────────────────────────────╯╰─────────────────────────────────╯
+╭⁴ activity ───────────────────────────────────────────────────────────╮
+╰──────────────────────────────────────────────────────────────────────╯
+╭ prompt ──────────────────────────────────────────────────────────────╮
+│ ❯ /add sodium                                                        │
+╰──────────────────────────────────────────────────────────────────────╯
+```
+
+- プロンプトに文字を入力して Enter → 検索。検索結果で Enter → 追加（依存を含む確認画面が出ます）
+- `/` でコマンド一覧を表示し、Tab で補完します。↑↓ で入力履歴をたどれます
+- 一覧でのキー: `u` 更新 / `U` 全更新 / `c` 更新確認 / `d` 削除 / `p` 固定 / `Space` 有効・無効 / `o` ブラウザで開く / `?` ヘルプ / `q` 終了
+- `Ctrl+P` でコマンドパレットを開き、テーマも変更できます
+
+### CLI
+
+```sh
+fern init -m 1.21.1 -l fabric      # 環境を作成
+fern search sodium                 # 検索
+fern add sodium iris cf:jei        # 追加 (slug / 名前 / URL / mr:x / cf:x)
+fern list
+fern update --check                # 更新の確認だけ
+fern update -y                     # すべて更新
+fern remove iris
+fern pin sodium | fern unpin sodium
+fern toggle lithium                # *.jar.disabled にして無効化
+fern scan                          # mods/ の未登録 jar を取り込む
+fern sync                          # fern.toml にあって手元にない jar を取得
+fern -C path/to/instance list      # 別のディレクトリを対象にする
+```
+
+## CurseForge
+
+CurseForge API には API キーが必要です（[CurseForge for Studios](https://console.curseforge.com/) で取得できます）。
+
+```sh
+fern config curseforge-key <KEY>   # または環境変数 FERN_CURSEFORGE_API_KEY / TUI の /cf-key
+```
+
+キーがなければ Modrinth だけを使います。作者が外部ツールからのダウンロードを許可していないファイルは自動では取得せず、配布ページの URL を表示します。
+
+## 設定
+
+- `fern.toml`: 環境ごとのマニフェスト（Minecraft のバージョン、ローダー、Mod 一覧）
+- `~/.config/fern/config.toml`: CurseForge API キー、`allow_prerelease`（`fern config prerelease on`）
+
+リリース版があればリリース版を選び、なければ beta / alpha を使います。
+
+## 開発
+
+```sh
+uv run pytest
+```
