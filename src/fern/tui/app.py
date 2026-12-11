@@ -9,10 +9,12 @@ from pathlib import Path
 from rich.cells import cell_len
 from rich.text import Text
 from textual import on, work
-from textual.app import App, ComposeResult
+from textual.app import App, ComposeResult, SystemCommand
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.events import Key
+from textual.screen import Screen
+from textual.theme import ThemeProvider
 from textual.widgets import ContentSwitcher, DataTable, Input, OptionList, RichLog, Static
 from textual.widgets.option_list import Option
 
@@ -23,7 +25,10 @@ from fern.manifest import InstalledMod, Manifest, ManifestError, find_manifest
 from fern.models import CURSEFORGE, MODRINTH, SOURCE_SHORT, Project, human_count, human_size
 from fern.sources import SourceError, make_client
 from fern.sources.modrinth import Modrinth
+from fern.tui.i18n import THEME_PLACEHOLDER, JaCommandPalette, localize_bindings
 from fern.tui.screens import ChoiceScreen, ConfirmScreen, HelpScreen, InitScreen, plan_renderable
+
+localize_bindings()
 
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 SRC_STYLE = {MODRINTH: "bold green", CURSEFORGE: "bold #f16436"}
@@ -107,6 +112,8 @@ class FernApp(App):
     BINDINGS = [
         Binding("q", "quit", "終了"),
         Binding("ctrl+c", "quit", "終了", show=False, priority=True),
+        Binding("ctrl+p", "command_palette", "コマンドパレット", show=False, priority=True,
+                tooltip="コマンドパレットを開く"),
         Binding("question_mark", "help", "ヘルプ"),
         Binding("slash,i", "focus_prompt", "入力", show=False),
         Binding("escape", "escape", "戻る", show=False),
@@ -134,6 +141,40 @@ class FernApp(App):
         self._spin = 0
         self.op_lock = asyncio.Lock()
         self.theme = "tokyo-night"
+
+    # --------------------------------------------------------- command palette
+
+    def get_system_commands(self, screen: Screen):
+        yield SystemCommand("テーマ", "配色テーマを変更", self.action_change_theme)
+        yield SystemCommand("終了", "アプリケーションを終了", self.action_quit)
+        if screen.query("HelpPanel"):
+            yield SystemCommand("キー", "キーとウィジェットのヘルプパネルを閉じる", self.action_hide_help_panel)
+        else:
+            yield SystemCommand("キー", "フォーカス中のウィジェットのヘルプと使えるキーの一覧を表示",
+                                self.action_show_help_panel)
+        if screen.maximized is not None:
+            yield SystemCommand("元に戻す", "最大化したウィジェットを元のサイズに戻す", screen.action_minimize)
+        elif screen.focused is not None and screen.focused.allow_maximize:
+            yield SystemCommand("最大化", "フォーカス中のウィジェットを最大化", screen.action_maximize)
+        yield SystemCommand("スクリーンショット", "現在の画面を SVG で保存",
+                            lambda: self.set_timer(0.1, self._save_screenshot))
+
+    def action_command_palette(self) -> None:
+        if self.use_command_palette and not JaCommandPalette.is_open(self):
+            self.push_screen(JaCommandPalette(id="--command-palette"))
+
+    def search_themes(self) -> None:
+        self.push_screen(JaCommandPalette(providers=[ThemeProvider], placeholder=THEME_PLACEHOLDER))
+
+    def _save_screenshot(self) -> None:
+        downloads = Path.home() / "Downloads"
+        try:
+            name = self.save_screenshot(path=str(downloads if downloads.is_dir() else Path.cwd()))
+        except OSError as e:
+            self.notify(f"スクリーンショットを保存できませんでした: {e}", title="スクリーンショット",
+                        severity="error")
+        else:
+            self.notify(f"保存しました: {name}", title="スクリーンショット")
 
     # ------------------------------------------------------------------ layout
 
