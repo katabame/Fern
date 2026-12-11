@@ -7,7 +7,7 @@ from typing import Any
 
 import httpx
 
-from fern.models import MODRINTH, Dependency, ModFile, Project
+from fern.models import MODRINTH, Dependency, ModFile, Project, is_plugin_loader
 from fern.sources import SourceError, compatible_loaders
 
 API = "https://api.modrinth.com/v2"
@@ -42,8 +42,14 @@ class Modrinth:
 
     # --- projects -------------------------------------------------------
 
-    async def search(self, query: str, minecraft: str | None, loader: str | None, limit: int = 20) -> list[Project]:
-        facets: list[list[str]] = [["project_type:mod"]]
+    async def search(
+        self, query: str, minecraft: str | None, loader: str | None, limit: int = 20, side: str | None = None
+    ) -> list[Project]:
+        project_type = "plugin" if loader and is_plugin_loader(loader) else "mod"
+        facets: list[list[str]] = [[f"project_type:{project_type}"]]
+        if side in ("client", "server"):
+            # leave out only projects that say they don't run on this side
+            facets.append([f"{side}_side:{v}" for v in ("required", "optional", "unknown")])
         if loader:
             facets.append([f"categories:{l}" for l in compatible_loaders(loader)])
         if minecraft:
@@ -56,7 +62,8 @@ class Modrinth:
 
     async def get_project(self, id_or_slug: str) -> Project | None:
         data = await self._get(f"/project/{id_or_slug}")
-        if not data or data.get("project_type") not in (None, "mod"):
+        # v2 reports plugins as "mod" too; loader filtering decides compatibility
+        if not data or data.get("project_type") not in (None, "mod", "plugin"):
             return None
         return self._project(data)
 

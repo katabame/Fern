@@ -6,8 +6,39 @@ from dataclasses import dataclass, field
 
 MODRINTH = "modrinth"
 CURSEFORGE = "curseforge"
-SOURCE_SHORT = {MODRINTH: "MR", CURSEFORGE: "CF"}
-LOADERS = ("fabric", "forge", "neoforge", "quilt")
+HANGAR = "hangar"
+SOURCE_SHORT = {MODRINTH: "MR", CURSEFORGE: "CF", HANGAR: "HG"}
+MOD_LOADERS = ("fabric", "forge", "neoforge", "quilt")
+# Server platforms that load plugins (Modrinth's plugin "loaders").
+PLUGIN_LOADERS = ("paper", "purpur", "folia", "spigot", "bukkit", "sponge", "velocity", "bungeecord", "waterfall")
+LOADERS = MOD_LOADERS + PLUGIN_LOADERS
+
+
+def is_plugin_loader(loader: str) -> bool:
+    return loader in PLUGIN_LOADERS
+
+
+def content_label(loader: str) -> str:
+    """What the environment holds: "Mod" or "プラグイン"."""
+    return "プラグイン" if is_plugin_loader(loader) else "Mod"
+
+
+# Which side of the game a mod environment is for. Unset means no filtering.
+SIDES = ("client", "server")
+SIDE_LABEL = {"client": "クライアント", "server": "サーバー"}
+
+
+def side_conflict(project: "Project", side: str | None) -> str | None:
+    """Why the project can't be used on ``side`` (None when it can, or when unknown)."""
+    if side == "server" and project.server_side == "unsupported":
+        return "クライアント専用"
+    if side == "client" and project.client_side == "unsupported":
+        return "サーバー専用"
+    return None
+
+
+def default_dir(loader: str) -> str:
+    return "plugins" if is_plugin_loader(loader) else "mods"
 
 
 @dataclass
@@ -46,6 +77,7 @@ class ModFile:
     url: str | None
     sha1: str | None
     size: int = 0
+    sha256: str | None = None  # Hangar publishes SHA-256 only
     release_type: str = "release"
     published: str = ""
     game_versions: list[str] = field(default_factory=list)

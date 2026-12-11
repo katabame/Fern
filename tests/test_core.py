@@ -7,21 +7,29 @@ import httpx
 import pytest
 
 from fern.config import Config
-from fern.core import Fern, init_environment
+from fern.core import Fern, FernError, init_environment
+from fern.sources import compatible_loaders
+from fern.sources import hangar as hangar_source
 
 JAR_A = b"jar-a-bytes"
 JAR_CF = b"jar-cf-bytes"
 JAR_DEP = b"jar-dep-bytes"
 JAR_A_OLD = b"jar-a-old-bytes"
 JAR_DEP_OLD = b"jar-dep-old-bytes"
+JAR_PLUGIN = b"jar-plugin-bytes"
+JAR_HANGAR = b"jar-hangar-bytes"
+JAR_HANGAR_DEP = b"jar-hangar-dep-bytes"
+JAR_CLIENT = b"jar-client-only-bytes"
+sha256 = lambda b: hashlib.sha256(b).hexdigest()
 BROKEN = set()  # download paths that should fail
+REQUESTS: list[httpx.Request] = []
 sha = lambda b: hashlib.sha1(b).hexdigest()
 
 
-def mr_version(pid, vid, name, data, deps=(), vtype="release", date="2026-01-01", mc="1.21.1"):
+def mr_version(pid, vid, name, data, deps=(), vtype="release", date="2026-01-01", mc="1.21.1", loaders=("fabric",)):
     return {
         "id": vid, "project_id": pid, "version_number": name, "version_type": vtype,
-        "date_published": date, "game_versions": [mc], "loaders": ["fabric"],
+        "date_published": date, "game_versions": [mc], "loaders": list(loaders),
         "files": [{"filename": f"{pid}-{name}.jar", "primary": True, "size": len(data),
                    "url": f"https://cdn.modrinth.com/{pid}/{vid}.jar", "hashes": {"sha1": sha(data)}}],
         "dependencies": [{"project_id": d, "dependency_type": "required"} for d in deps],
@@ -34,6 +42,15 @@ MR_PROJECTS = {
     "libdep": {"id": "DDDD", "slug": "libdep", "title": "Lib Dep", "project_type": "mod"},
     "DDDD": {"id": "DDDD", "slug": "libdep", "title": "Lib Dep", "project_type": "mod"},
     "oldonly": {"id": "OOOO", "slug": "oldonly", "title": "Old Only", "project_type": "mod"},
+    # Modrinth v2 reports plugins as project_type "mod"
+    "perms": {"id": "PPPP", "slug": "perms", "title": "Perms", "project_type": "mod"},
+    "PPPP": {"id": "PPPP", "slug": "perms", "title": "Perms", "project_type": "mod"},
+    "shaders": {"id": "SSSS", "slug": "shaders", "title": "Shaders", "project_type": "mod",
+                "client_side": "required", "server_side": "unsupported"},
+    "SSSS": {"id": "SSSS", "slug": "shaders", "title": "Shaders", "project_type": "mod",
+             "client_side": "required", "server_side": "unsupported"},
+    "needsclient": {"id": "NNNN", "slug": "needsclient", "title": "Needs Client", "project_type": "mod",
+                    "client_side": "optional", "server_side": "optional"},
 }
 MR_VERSIONS = {
     "AAAA": [mr_version("AAAA", "a2", "2.0-beta", b"newer-beta", vtype="beta", date="2026-03-01"),
@@ -43,6 +60,10 @@ MR_VERSIONS = {
     "DDDD": [mr_version("DDDD", "d1", "1.0", JAR_DEP),
              mr_version("DDDD", "d0", "0.9", JAR_DEP_OLD, date="2025-06-01", mc="1.20.1")],
     "OOOO": [],
+    "SSSS": [mr_version("SSSS", "s1", "1.0", JAR_CLIENT)],
+    "NNNN": [mr_version("NNNN", "n1", "1.0", JAR_A, deps=["SSSS"])],
+    "PPPP": [mr_version("PPPP", "p2", "2.0-folia", b"folia-only", date="2026-03-01", loaders=("folia",)),
+             mr_version("PPPP", "p1", "1.0", JAR_PLUGIN, loaders=("bukkit", "spigot", "paper"))],
 }
 CF_MOD = {"id": 777, "slug": "oldonly", "name": "Old Only", "summary": "cf", "downloadCount": 5,
           "authors": [{"name": "x"}], "links": {"websiteUrl": "https://cf/oldonly"}}
@@ -52,12 +73,82 @@ CF_FILE = {"id": 9001, "modId": 777, "displayName": "OldOnly 3.0", "fileName": "
            "dependencies": [], "isAvailable": True}
 
 
+def hg_version(vid, pid, name, data, platform="PAPER", versions=("1.21.1",), channel="Release", deps=(),
+               date="2026-02-01"):
+    return {
+        "id": vid, "projectId": pid, "name": name, "createdAt": date, "channel": {"name": channel, "flags": []},
+        "downloads": {platform: {
+            "fileInfo": {"name": f"hg{pid}-{name}.jar", "sizeBytes": len(data), "sha256Hash": sha256(data)},
+            "externalUrl": None, "downloadUrl": f"https://hangarcdn.papermc.io/{pid}/{vid}.jar",
+        }},
+        "pluginDependencies": {platform: [
+            {"name": f"p{d}", "projectId": d, "required": True, "platform": platform} for d in deps
+        ]},
+        "platformDependencies": {platform: list(versions)},
+    }
+
+
+HG_PROJECTS = {
+    "HangarOnly": {"id": 50, "name": "HangarOnly", "namespace": {"owner": "dev", "slug": "HangarOnly"},
+                   "description": "only on hangar", "stats": {"downloads": 9}},
+    "HgLib": {"id": 51, "name": "HgLib", "namespace": {"owner": "dev", "slug": "HgLib"}, "stats": {}},
+    "ProxyTool": {"id": 52, "name": "ProxyTool", "namespace": {"owner": "dev", "slug": "ProxyTool"}, "stats": {}},
+}
+HG_PROJECTS |= {str(p["id"]): p for p in list(HG_PROJECTS.values())}
+HG_VERSIONS = {
+    "50": [hg_version(502, 50, "2.1", b"hg-snapshot2", channel="Snapshot", date="2026-03-02"),
+           hg_version(500, 50, "2.0", b"hg-snapshot", channel="Snapshot", date="2026-03-01"),
+           hg_version(501, 50, "1.0", JAR_HANGAR, deps=[51])],
+    "51": [hg_version(510, 51, "1.0", JAR_HANGAR_DEP)],
+    # proxy builds list Velocity versions, not Minecraft versions
+    "52": [hg_version(520, 52, "1.0", JAR_HANGAR, platform="VELOCITY", versions=("3.4",))],
+}
+
+
+def hangar(request: httpx.Request) -> httpx.Response:
+    url, path = request.url, request.url.path.removeprefix("/api/v1")
+    if path == "/projects":
+        q = url.params["q"].lower()
+        return httpx.Response(200, json={"result": [p for k, p in HG_PROJECTS.items() if not k.isdigit() and q in k.lower()]})
+    if path.startswith("/projects/") and path.endswith("/versions"):
+        pid = str(HG_PROJECTS[path.split("/")[2]]["id"])
+        platform, mc, channel = url.params["platform"], url.params.get("platformVersion"), url.params.get("channel")
+        offset = int(url.params.get("offset", 0))
+        return httpx.Response(200, json={"result": [
+            v for v in HG_VERSIONS[pid] if platform in v["downloads"]
+            and (mc is None or mc in v["platformDependencies"][platform])
+            and (channel is None or v["channel"]["name"] == channel)
+        ][offset:offset + int(url.params["limit"])]})
+    if path.startswith("/projects/"):
+        p = HG_PROJECTS.get(path.split("/")[2])
+        return httpx.Response(200, json=p) if p else httpx.Response(404)
+    if path.startswith("/versions/hash/"):
+        h = path.rsplit("/", 1)[1]
+        for pid, versions in HG_VERSIONS.items():
+            if any(f["fileInfo"]["sha256Hash"] == h for v in versions for f in v["downloads"].values()):
+                return httpx.Response(200, json=HG_PROJECTS[pid])
+        return httpx.Response(404)
+    return httpx.Response(404)
+
+
+@pytest.fixture(autouse=True)
+def tiny_hangar_pages(monkeypatch):
+    # with 2 versions a page, snapshots fill the newest page and paging is exercised
+    monkeypatch.setattr(hangar_source, "PAGE", 2)
+
+
 def handler(request: httpx.Request) -> httpx.Response:
+    REQUESTS.append(request)
     url, path = request.url, request.url.path
+    if url.host == "hangar.papermc.io":
+        return hangar(request)
     if url.host == "api.modrinth.com":
         if path.startswith("/v2/project/") and path.endswith("/version"):
             mc = json.loads(url.params["game_versions"])[0]
-            return httpx.Response(200, json=[v for v in MR_VERSIONS[path.split("/")[3]] if mc in v["game_versions"]])
+            loaders = set(json.loads(url.params["loaders"]))
+            return httpx.Response(200, json=[
+                v for v in MR_VERSIONS[path.split("/")[3]] if mc in v["game_versions"] and loaders & set(v["loaders"])
+            ])
         if path == "/v2/tag/game_version":
             return httpx.Response(200, json=[{"version": v, "version_type": "release"} for v in ("1.21.1", "1.20.1")])
         if path.startswith("/v2/project/"):
@@ -81,7 +172,8 @@ def handler(request: httpx.Request) -> httpx.Response:
             return httpx.Response(200, json={"data": CF_MOD})
     downloads = {
         "/AAAA/a1.jar": JAR_A, "/DDDD/d1.jar": JAR_DEP, "/oldonly-3.0.jar": JAR_CF,
-        "/AAAA/a0.jar": JAR_A_OLD, "/DDDD/d0.jar": JAR_DEP_OLD,
+        "/AAAA/a0.jar": JAR_A_OLD, "/DDDD/d0.jar": JAR_DEP_OLD, "/PPPP/p1.jar": JAR_PLUGIN,
+        "/SSSS/s1.jar": JAR_CLIENT, "/50/501.jar": JAR_HANGAR, "/51/510.jar": JAR_HANGAR_DEP, "/52/520.jar": JAR_HANGAR,
     }
     if path in downloads and path not in BROKEN:
         return httpx.Response(200, content=downloads[path])
@@ -198,3 +290,163 @@ async def test_migrate_rejects_unknown_version(fern):
     from fern.core import FernError
     with pytest.raises(FernError):
         await fern.plan_migration("9.9.9")
+
+
+# ----------------------------------------------------------------- plugins
+
+
+@pytest.fixture
+async def paper(tmp_path):
+    manifest = init_environment(tmp_path, "srv", "1.21.1", "paper")
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    f = Fern(manifest, Config(curseforge_api_key="test-key"), client)
+    REQUESTS.clear()
+    yield f
+    await f.close()
+
+
+def test_plugin_loader_compatibility():
+    assert compatible_loaders("paper") == ["paper", "spigot", "bukkit"]
+    assert "bukkit" in compatible_loaders("purpur")
+    assert compatible_loaders("folia") == ["folia"]
+    assert compatible_loaders("waterfall") == ["waterfall", "bungeecord"]
+
+
+async def test_plugin_environment_installs_into_plugins_dir(paper):
+    assert paper.manifest.mods_dir == "plugins"
+    plan = await paper.plan_install(["perms"])
+    # the newer Folia-only build doesn't run on Paper
+    assert [(c.project.slug, c.file.version) for c in plan.changes] == [("perms", "1.0")]
+    assert not await paper.execute(plan)
+    assert (paper.manifest.root / "plugins" / "PPPP-1.0.jar").read_bytes() == JAR_PLUGIN
+
+
+async def test_plugin_search_uses_plugin_facets(paper):
+    await paper.search("perms")
+    facets = json.loads(next(r for r in REQUESTS if r.url.path == "/v2/search").url.params["facets"])
+    assert ["project_type:plugin"] in facets
+    assert ["categories:paper", "categories:spigot", "categories:bukkit"] in facets
+
+
+async def test_plugin_environment_does_not_use_curseforge(paper):
+    plan = await paper.plan_install(["oldonly"])
+    assert not plan.changes and plan.problems
+    assert not any(r.url.host == "api.curseforge.com" for r in REQUESTS)
+    with pytest.raises(FernError):
+        await paper.resolve("cf:oldonly")
+
+
+async def test_cannot_migrate_between_mods_and_plugins(paper):
+    with pytest.raises(FernError, match="切り替えられません"):
+        await paper.plan_migration("1.21.1", "fabric")
+
+
+# ------------------------------------------------------------- client / server
+
+
+async def make(tmp_path, loader, side=None):
+    manifest = init_environment(tmp_path, "t", "1.21.1", loader, side=side)
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    REQUESTS.clear()
+    return Fern(manifest, Config(curseforge_api_key="test-key"), client)
+
+
+async def test_server_environment_rejects_client_only_mods(tmp_path):
+    fern = await make(tmp_path, "fabric", side="server")
+    assert fern.manifest.side == "server"
+    plan = await fern.plan_install(["shaders"])
+    assert not plan.changes
+    assert "クライアント専用" in plan.problems[0]
+    await fern.close()
+
+
+async def test_server_environment_skips_client_only_dependency(tmp_path):
+    fern = await make(tmp_path, "fabric", side="server")
+    plan = await fern.plan_install(["needsclient"])
+    assert [c.project.slug for c in plan.changes] == ["needsclient"]
+    assert any("Shaders" in p and "クライアント専用" in p for p in plan.problems)
+    await fern.close()
+
+
+async def test_server_search_filters_by_side(tmp_path):
+    fern = await make(tmp_path, "fabric", side="server")
+    await fern.search("x", source="modrinth")
+    facets = json.loads(next(r for r in REQUESTS if r.url.path == "/v2/search").url.params["facets"])
+    assert ["server_side:required", "server_side:optional", "server_side:unknown"] in facets
+    await fern.close()
+
+
+async def test_set_side_reports_installed_conflicts(fern):
+    assert not await fern.execute(await fern.plan_install(["shaders", "alpha"]))
+    fern._projects.clear()  # e.g. a fresh `fern side server` run: nothing cached yet
+    conflicts = await fern.set_side("server")
+    assert [(m.slug, why) for m, why in conflicts] == [("shaders", "クライアント専用")]
+    assert "side = \"server\"" in fern.manifest.path.read_text("utf-8")
+    await fern.set_side(None)
+    assert "side" not in fern.manifest.path.read_text("utf-8")
+
+
+async def test_plugin_environment_ignores_side(tmp_path):
+    fern = await make(tmp_path, "paper", side="server")
+    assert fern.manifest.side is None
+    with pytest.raises(FernError):
+        await fern.set_side("client")
+    await fern.close()
+
+
+# ------------------------------------------------------------------- hangar
+
+
+async def test_hangar_fallback_with_dependencies_and_sha256(tmp_path):
+    fern = await make(tmp_path, "paper")
+    plan = await fern.plan_install(["HangarOnly"])
+    # the newer Snapshot build is skipped; HgLib comes along as a required dependency
+    assert [(c.file.source, c.project.name, c.file.version, c.dependency) for c in plan.changes] == [
+        ("hangar", "HangarOnly", "1.0", False),
+        ("hangar", "HgLib", "1.0", True),
+    ]
+    assert not await fern.execute(plan)
+    mod = fern.manifest.find("HangarOnly")
+    assert mod.sha256 == sha256(JAR_HANGAR) and mod.depends_on == ["51"]
+    assert (fern.manifest.mods_path / "hg50-1.0.jar").read_bytes() == JAR_HANGAR
+    await fern.close()
+
+
+async def test_hangar_download_is_verified_with_sha256(tmp_path):
+    fern = await make(tmp_path, "paper")
+    plan = await fern.plan_install(["hg:HangarOnly"])
+    plan.changes[0].file.sha256 = "0" * 64
+    errors = await fern.execute(plan)
+    assert any("ハッシュ" in e for e in errors)
+    await fern.close()
+
+
+async def test_hangar_velocity_ignores_minecraft_version(tmp_path):
+    fern = await make(tmp_path, "velocity")
+    plan = await fern.plan_install(["ProxyTool"])
+    assert [(c.project.name, c.file.version) for c in plan.changes] == [("ProxyTool", "1.0")]
+    versions = next(r for r in REQUESTS if r.url.path.endswith("/versions"))
+    assert "platformVersion" not in versions.url.params
+    await fern.close()
+
+
+async def test_hangar_not_used_for_unsupported_platforms(tmp_path):
+    fern = await make(tmp_path, "spigot")
+    assert not fern.use_hangar
+    with pytest.raises(FernError, match="Hangar"):
+        await fern.resolve("hg:HangarOnly")
+    fabric = await make(tmp_path / "f", "fabric")
+    with pytest.raises(FernError, match="Hangar"):
+        await fabric.resolve("https://hangar.papermc.io/dev/HangarOnly")
+    await fern.close()
+    await fabric.close()
+
+
+async def test_scan_identifies_hangar_jars(tmp_path):
+    fern = await make(tmp_path, "paper")
+    (fern.manifest.mods_path / "renamed.jar").write_bytes(JAR_HANGAR)
+    res = await fern.scan()
+    assert [(m.source, m.name, m.version, m.sha256) for m in res.added] == [
+        ("hangar", "HangarOnly", "1.0", sha256(JAR_HANGAR))
+    ]
+    await fern.close()

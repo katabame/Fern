@@ -15,7 +15,10 @@ from fern import __version__
 from fern.config import Config, config_path
 from fern.core import UNAVAILABLE_ACTIONS, Fern, FernError, MigrationPlan, Plan, init_environment
 from fern.manifest import MANIFEST_NAME, Manifest, ManifestError, find_manifest
-from fern.models import CURSEFORGE, LOADERS, MODRINTH, SOURCE_SHORT, human_count, human_size
+from fern.models import (
+    CURSEFORGE, HANGAR, LOADERS, MOD_LOADERS, MODRINTH, PLUGIN_LOADERS, SIDE_LABEL, SIDES, SOURCE_SHORT, content_label,
+    human_count, human_size,
+)
 from fern.sources import SourceError
 
 console = Console()
@@ -29,11 +32,11 @@ def _load(root: Path) -> Manifest:
     return Manifest.load(path)
 
 
-def _print_plan(plan: Plan) -> None:
+def _print_plan(plan: Plan, label: str = "Mod") -> None:
     if plan.changes:
         t = Table(box=None, pad_edge=False, header_style="bold dim")
         t.add_column("")
-        t.add_column("Mod")
+        t.add_column(label)
         t.add_column("バージョン")
         t.add_column("src")
         t.add_column("サイズ", justify="right")
@@ -53,7 +56,7 @@ def _print_plan(plan: Plan) -> None:
 
 
 async def _apply(fern: Fern, plan: Plan, yes: bool) -> int:
-    _print_plan(plan)
+    _print_plan(plan, fern.label)
     if not plan:
         console.print("[dim]変更はありません[/]")
         return 0
@@ -75,11 +78,12 @@ def _print_migration(mp: MigrationPlan, current: Manifest, unavailable: str) -> 
     console.print(
         f"[bold]{current.minecraft}[/] / {current.loader}  →  [bold cyan]{mp.minecraft}[/] / [magenta]{mp.loader}[/]\n"
     )
-    _print_plan(mp.plan)
+    label = content_label(current.loader)
+    _print_plan(mp.plan, label)
     if mp.unchanged:
-        console.print(f"[dim]= そのまま使える Mod: {', '.join(m.name for m in mp.unchanged)}[/]")
+        console.print(f"[dim]= そのまま使える{label}: {', '.join(m.name for m in mp.unchanged)}[/]")
     if mp.unavailable:
-        console.print(f"[red]✗[/] {mp.minecraft} / {mp.loader} 用のファイルがない Mod ([bold]{UNAVAILABLE_LABEL[unavailable]}[/]):")
+        console.print(f"[red]✗[/] {mp.minecraft} / {mp.loader} 用のファイルがない{label} ([bold]{UNAVAILABLE_LABEL[unavailable]}[/]):")
         for m in mp.unavailable:
             console.print(f"    [red]-[/] {m.name} [dim]{m.version}[/]")
 
@@ -97,9 +101,10 @@ async def run(args: argparse.Namespace) -> int:
             async with make_client() as client:
                 mc = (await Modrinth(client).game_versions())[0]
             console.print(f"[dim]Minecraft バージョン未指定のため最新の {mc} を使用します[/]")
-        m = init_environment(root, args.name or root.name, mc, loader, args.mods_dir)
-        console.print(f"[green]✓[/] {m.path} を作成しました ({m.minecraft} / {m.loader})")
-        console.print("[dim]既存の Mod がある場合は `fern scan` で取り込めます[/]")
+        m = init_environment(root, args.name or root.name, mc, loader, args.mods_dir, args.side)
+        side = f" / {SIDE_LABEL[m.side]}用" if m.side else ""
+        console.print(f"[green]✓[/] {m.path} を作成しました ({m.minecraft} / {m.loader}{side})")
+        console.print(f"[dim]既存の{content_label(m.loader)}がある場合は `fern scan` で取り込めます ({m.mods_dir}/)[/]")
         return 0
 
     if cmd == "config":
@@ -122,8 +127,10 @@ async def run(args: argparse.Namespace) -> int:
     manifest = _load(root)
     async with Fern(manifest) as fern:
         if cmd == "list":
-            t = Table(box=None, header_style="bold dim", title=f"{manifest.name} — {manifest.minecraft} / {manifest.loader}")
-            for col in ("Mod", "バージョン", "src", ""):
+            side = f" / {SIDE_LABEL[fern.side]}用" if fern.side else ""
+            t = Table(box=None, header_style="bold dim",
+                      title=f"{manifest.name} — {manifest.minecraft} / {manifest.loader}{side}")
+            for col in (fern.label, "バージョン", "src", ""):
                 t.add_column(col)
             for m in manifest.mods:
                 flags = " ".join(
@@ -131,17 +138,23 @@ async def run(args: argparse.Namespace) -> int:
                 )
                 t.add_row(m.name, m.version, SOURCE_SHORT.get(m.source, "?"), flags)
             console.print(t)
-            console.print(f"[dim]{len(manifest.mods)} mods[/]")
+            console.print(f"[dim]{len(manifest.mods)} 件[/]")
             return 0
 
         if cmd == "search":
-            source = {"mr": MODRINTH, "cf": CURSEFORGE}.get(args.source or "")
+            source = {"mr": MODRINTH, "cf": CURSEFORGE, "hg": HANGAR}.get(args.source or "")
             hits, warnings = await fern.search(" ".join(args.query), source, args.limit)
-            t = Table(box=None, header_style="bold dim")
-            for col in ("src", "Mod", "slug", "DL", "概要"):
-                t.add_column(col, overflow="ellipsis", no_wrap=True, ratio=1 if col == "概要" else None)
+            # Fixed widths for the short columns: when the row is wider than the terminal,
+            # Rich otherwise shrinks them to nothing to make room for the summary.
+            t = Table(box=None, header_style="bold dim", expand=True)
+            t.add_column("src", width=3, no_wrap=True)
+            t.add_column(fern.label, ratio=2, no_wrap=True, overflow="ellipsis")
+            t.add_column("slug", ratio=1, no_wrap=True, overflow="ellipsis")
+            t.add_column("DL", width=6, no_wrap=True, justify="right")
+            t.add_column("概要", ratio=4, no_wrap=True, overflow="ellipsis")
             for p in hits:
-                t.add_row(SOURCE_SHORT[p.source], f"[bold]{p.name}[/]", f"[dim]{p.slug}[/]", human_count(p.downloads), p.summary)
+                summary = " ".join(p.summary.split())  # some summaries contain line breaks
+                t.add_row(SOURCE_SHORT[p.source], f"[bold]{p.name}[/]", f"[dim]{p.slug}[/]", human_count(p.downloads), summary)
             console.print(t)
             for w in warnings:
                 console.print(f"[yellow]![/] {w}")
@@ -153,7 +166,7 @@ async def run(args: argparse.Namespace) -> int:
         if cmd == "update":
             plan = await fern.plan_updates(args.mods or None)
             if args.check:
-                _print_plan(plan)
+                _print_plan(plan, fern.label)
                 if not plan:
                     console.print("[green]✓[/] すべて最新です")
                 return 0
@@ -207,6 +220,17 @@ async def run(args: argparse.Namespace) -> int:
                 console.print(f"{'[red]無効[/]' if m.disabled else '[green]有効[/]'} {m.name}")
             return 0
 
+        if cmd == "side":
+            if args.side is None:
+                console.print(SIDE_LABEL[fern.side] + "用" if fern.side else "指定なし (クライアント / サーバー両用)")
+                conflicts = await fern.side_conflicts()
+            else:
+                conflicts = await fern.set_side(None if args.side == "none" else args.side)
+                console.print(f"[green]✓[/] {'指定なし' if not fern.side else SIDE_LABEL[fern.side] + '用'} にしました")
+            for m, why in conflicts:
+                console.print(f"[yellow]![/] {m.name} は{why}です [dim](`fern remove {m.slug}` で削除)[/]")
+            return 0
+
         if cmd == "scan":
             res = await fern.scan(lambda msg: console.print(f"[dim]{msg}[/]"))
             for m in res.added:
@@ -215,8 +239,10 @@ async def run(args: argparse.Namespace) -> int:
                 console.print(f"[yellow]?[/] {u} [dim](不明なファイル)[/]")
             for m in res.missing:
                 console.print(f"[red]![/] {m.filename} が見つかりません [dim](`fern sync` で再取得)[/]")
+            for m, why in res.wrong_side:
+                console.print(f"[yellow]![/] {m.name} は{why}です [dim]({SIDE_LABEL[fern.side]}環境では不要)[/]")
             if not (res.added or res.unknown or res.missing):
-                console.print("[green]✓[/] mods フォルダとマニフェストは一致しています")
+                console.print("[green]✓[/] フォルダとマニフェストは一致しています")
             return 0
 
         if cmd == "sync":
@@ -229,23 +255,30 @@ async def run(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="fern", description="Minecraft Mod 環境マネージャ (Modrinth / CurseForge)")
+    p = argparse.ArgumentParser(
+        prog="fern",
+        description="Minecraft Mod / サーバープラグイン環境マネージャ (Modrinth / CurseForge / Hangar)",
+        epilog=f"Mod ローダー: {', '.join(MOD_LOADERS)}\nサーバー (プラグイン): {', '.join(PLUGIN_LOADERS)}",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     p.add_argument("-C", "--dir", default=".", help="環境ディレクトリ (既定: カレント)")
     p.add_argument("-V", "--version", action="version", version=f"fern {__version__}")
     sub = p.add_subparsers(dest="command", metavar="<command>")
 
     s = sub.add_parser("init", help="この場所に環境 (fern.toml) を作成")
     s.add_argument("-m", "--minecraft", help="Minecraft バージョン (既定: 最新リリース)")
-    s.add_argument("-l", "--loader", choices=LOADERS, default="fabric")
+    s.add_argument("-l", "--loader", choices=LOADERS, default="fabric",
+                   help="Mod ローダー、またはプラグイン用のサーバー (paper / velocity など)")
     s.add_argument("-n", "--name")
-    s.add_argument("--mods-dir", default="mods")
+    s.add_argument("--mods-dir", help="jar を置くフォルダ (既定: mods、サーバーなら plugins)")
+    s.add_argument("--side", choices=SIDES, help="Mod 環境の用途。server ならクライアント専用 Mod を除外")
 
     sub.add_parser("tui", help="TUI を起動 (既定)")
     sub.add_parser("list", aliases=["ls"], help="インストール済み Mod の一覧")
 
     s = sub.add_parser("search", aliases=["s"], help="Mod を検索 (Modrinth → CurseForge)")
     s.add_argument("query", nargs="+")
-    s.add_argument("-s", "--source", choices=["mr", "cf"])
+    s.add_argument("-s", "--source", choices=["mr", "cf", "hg"])
     s.add_argument("-n", "--limit", type=int, default=15)
 
     s = sub.add_parser("add", aliases=["install", "i"], help="Mod を追加 (slug / 名前 / URL / mr:slug / cf:slug)")
@@ -273,7 +306,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     s.add_argument("-y", "--yes", action="store_true")
 
-    sub.add_parser("scan", help="mods フォルダ内の未登録 jar を識別して取り込む")
+    s = sub.add_parser("side", help="Mod 環境の用途 (client / server / none) を表示・変更")
+    s.add_argument("side", nargs="?", choices=[*SIDES, "none"])
+
+    sub.add_parser("scan", help="mods / plugins フォルダ内の未登録 jar を識別して取り込む")
     sub.add_parser("sync", help="fern.toml にあって手元にないファイルをダウンロード")
 
     s = sub.add_parser("config", help="設定の表示・変更")

@@ -26,6 +26,7 @@ class InstalledMod:
     filename: str
     url: str | None = None
     sha1: str | None = None
+    sha256: str | None = None
     published: str = ""
     pinned: bool = False
     disabled: bool = False  # file renamed to *.jar.disabled so the game skips it
@@ -52,6 +53,7 @@ class Manifest:
     minecraft: str
     loader: str
     mods_dir: str = "mods"
+    side: str | None = None  # "client" / "server" for mod environments; None = both
     mods: list[InstalledMod] = field(default_factory=list)
 
     @property
@@ -78,6 +80,7 @@ class Manifest:
                 minecraft=env["minecraft"],
                 loader=env["loader"],
                 mods_dir=env.get("mods_dir", "mods"),
+                side=env.get("side") or None,
             )
         except KeyError as e:
             raise ManifestError(f"{path}: [environment] に {e.args[0]} がありません") from None
@@ -86,13 +89,11 @@ class Manifest:
 
     def save(self) -> None:
         self.mods.sort(key=lambda m: m.name.lower())
+        env = {"name": self.name, "minecraft": self.minecraft, "loader": self.loader, "mods_dir": self.mods_dir}
+        if self.side:
+            env["side"] = self.side
         data = {
-            "environment": {
-                "name": self.name,
-                "minecraft": self.minecraft,
-                "loader": self.loader,
-                "mods_dir": self.mods_dir,
-            },
+            "environment": env,
             "mods": [m.to_dict() for m in self.mods],
         }
         tmp = self.path.with_suffix(".toml.tmp")

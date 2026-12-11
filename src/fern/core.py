@@ -18,19 +18,26 @@ from pathlib import Path
 import httpx
 
 from fern.config import Config
-from fern.hashing import curseforge_fingerprint, sha1_file
+from fern.hashing import curseforge_fingerprint, sha1_file, sha256_file
 from fern.manifest import MANIFEST_NAME, InstalledMod, Manifest
-from fern.models import CURSEFORGE, MODRINTH, ModFile, Project
-from fern.sources import SourceError, compatible_loaders, make_client
+from fern.models import (
+    CURSEFORGE, HANGAR, MODRINTH, SIDE_LABEL, SIDES, ModFile, Project, content_label, default_dir, is_plugin_loader,
+    side_conflict,
+)
+from fern.sources import SourceError, compatible_loaders, hangar, make_client
 from fern.sources.curseforge import CurseForge
+from fern.sources.hangar import Hangar
 from fern.sources.modrinth import Modrinth
 
 Progress = Callable[[str], None]
 
-_PREFIXES = {"mr": MODRINTH, "modrinth": MODRINTH, "cf": CURSEFORGE, "curseforge": CURSEFORGE}
+_PREFIXES = {
+    "mr": MODRINTH, "modrinth": MODRINTH, "cf": CURSEFORGE, "curseforge": CURSEFORGE, "hg": HANGAR, "hangar": HANGAR,
+}
 _URL_PATTERNS = [
     (re.compile(r"modrinth\.com/(?:mod|plugin|datapack)/([^/?#]+)"), MODRINTH),
     (re.compile(r"curseforge\.com/minecraft/mc-mods/([^/?#]+)"), CURSEFORGE),
+    (re.compile(r"hangar\.papermc\.io/[^/?#]+/([^/?#]+)"), HANGAR),
 ]
 
 
@@ -92,6 +99,8 @@ class ScanResult:
     added: list[InstalledMod] = field(default_factory=list)
     unknown: list[str] = field(default_factory=list)
     missing: list[InstalledMod] = field(default_factory=list)
+    # registered, but the project says it doesn't run on the environment's side: (mod, reason)
+    wrong_side: list[tuple[InstalledMod, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -101,11 +110,24 @@ class RemoveResult:
     not_found: list[str] = field(default_factory=list)
 
 
-def init_environment(root: Path, name: str, minecraft: str, loader: str, mods_dir: str = "mods") -> Manifest:
+def init_environment(
+    root: Path, name: str, minecraft: str, loader: str, mods_dir: str | None = None, side: str | None = None
+) -> Manifest:
+    """Create fern.toml. ``mods_dir`` defaults to "plugins" for server platforms, "mods" otherwise.
+
+    ``side`` ("client" / "server") makes a mod environment leave out mods that don't run there;
+    it is ignored for plugin environments, which are always servers.
+    """
     path = root / MANIFEST_NAME
     if path.exists():
         raise FernError(f"{path} は既に存在します")
-    m = Manifest(path=path, name=name, minecraft=minecraft, loader=loader, mods_dir=mods_dir)
+    if side and side not in SIDES:
+        raise FernError(f"side は {' / '.join(SIDES)} のいずれかです")
+    if is_plugin_loader(loader):
+        side = None
+    m = Manifest(
+        path=path, name=name, minecraft=minecraft, loader=loader, mods_dir=mods_dir or default_dir(loader), side=side
+    )
     m.mods_path.mkdir(parents=True, exist_ok=True)
     m.save()
     return m
@@ -118,6 +140,7 @@ class Fern:
         self.client = client or make_client()
         self.mr = Modrinth(self.client)
         self.cf = CurseForge(self.client, self.config.curseforge_api_key)
+        self.hg = Hangar(self.client)
         self._projects: dict[tuple[str, str], Project] = {}
         self._sem = asyncio.Semaphore(8)
 
@@ -138,31 +161,63 @@ class Fern:
     def loader(self) -> str:
         return self.manifest.loader
 
-    def src(self, name: str) -> Modrinth | CurseForge:
-        return self.mr if name == MODRINTH else self.cf
+    @property
+    def label(self) -> str:
+        return content_label(self.loader)
+
+    @property
+    def side(self) -> str | None:
+        return None if is_plugin_loader(self.loader) else self.manifest.side
+
+    @property
+    def use_hangar(self) -> bool:
+        return hangar.supports(self.loader)
+
+    @property
+    def use_curseforge(self) -> bool:
+        # Plugin environments use Modrinth only: CurseForge's Bukkit plugin listings
+        # carry no platform tags, so compatibility can't be checked the same way.
+        return self.cf.available and not is_plugin_loader(self.loader)
+
+    def src(self, name: str) -> Modrinth | CurseForge | Hangar:
+        return {MODRINTH: self.mr, CURSEFORGE: self.cf, HANGAR: self.hg}[name]
+
+    def _source_error(self, source: str) -> str | None:
+        """Why ``source`` can't be used in this environment."""
+        if source == CURSEFORGE and is_plugin_loader(self.loader):
+            return "プラグイン環境では CurseForge は使えません"
+        if source == HANGAR and not self.use_hangar:
+            return "Hangar は paper / purpur / velocity / waterfall の環境でのみ使えます"
+        return None
 
     # ------------------------------------------------------------------ search
 
     async def search(self, query: str, source: str | None = None, limit: int = 20) -> tuple[list[Project], list[str]]:
-        """Modrinth results first, then CurseForge results that aren't already on Modrinth."""
+        """Modrinth results first, then CurseForge (mods) or Hangar (plugins) results not already listed."""
         warnings: list[str] = []
         results: list[Project] = []
+        if source and (why := self._source_error(source)):
+            return [], [why]
         if source in (None, MODRINTH):
             try:
-                results += await self.mr.search(query, self.mc, self.loader, limit)
+                results += await self.mr.search(query, self.mc, self.loader, limit, side=self.side)
             except SourceError as e:
                 warnings.append(str(e))
-        if source in (None, CURSEFORGE):
+
+        async def add_unseen(found) -> None:
+            try:
+                seen = {_norm(p.slug) for p in results} | {_norm(p.name) for p in results}
+                results.extend(p for p in await found if _norm(p.slug) not in seen and _norm(p.name) not in seen)
+            except SourceError as e:
+                warnings.append(str(e))
+
+        if source in (None, CURSEFORGE) and not is_plugin_loader(self.loader):
             if self.cf.available:
-                try:
-                    seen = {_norm(p.slug) for p in results} | {_norm(p.name) for p in results}
-                    for p in await self.cf.search(query, self.mc, self.loader, limit):
-                        if _norm(p.slug) not in seen and _norm(p.name) not in seen:
-                            results.append(p)
-                except SourceError as e:
-                    warnings.append(str(e))
+                await add_unseen(self.cf.search(query, self.mc, self.loader, limit))
             elif source == CURSEFORGE:
                 warnings.append("CurseForge API キーが未設定です")
+        if source in (None, HANGAR) and self.use_hangar:
+            await add_unseen(self.hg.search(query, self.mc, self.loader, limit))
         for p in results:
             self._projects[(p.source, p.id)] = p
         return results, warnings
@@ -182,12 +237,16 @@ class Fern:
         ref = ref.strip()
         for pattern, source in _URL_PATTERNS:
             if m := pattern.search(ref):
+                if why := self._source_error(source):
+                    raise FernError(why)
                 p = await self.project(source, m.group(1))
                 if not p:
                     raise FernError(f"{ref} が見つかりません")
                 return p, True
         if ":" in ref and (prefix := ref.split(":", 1)[0].lower()) in _PREFIXES:
             source, ident = _PREFIXES[prefix], ref.split(":", 1)[1]
+            if why := self._source_error(source):
+                raise FernError(why)
             p = await self.project(source, ident)
             if not p:
                 raise FernError(f"{ref} が見つかりません")
@@ -198,23 +257,30 @@ class Fern:
         try:
             if p := await self.project(MODRINTH, ref):
                 return p, False
-            mr_hits = await self.mr.search(ref, self.mc, self.loader, 10)
+            mr_hits = await self.mr.search(ref, self.mc, self.loader, 10, side=self.side)
             if p := _exact(ref, mr_hits):
                 return p, False
         except SourceError:
             pass
-        cf_hits: list[Project] = []
-        if self.cf.available:
+        other_hits: list[Project] = []
+        if self.use_curseforge:
             if p := await self.cf.get_project(ref):
                 return p, False
-            cf_hits = await self.cf.search(ref, self.mc, self.loader, 10)
-            if p := _exact(ref, cf_hits):
-                return p, False
+            other_hits = await self.cf.search(ref, self.mc, self.loader, 10)
+        elif self.use_hangar:
+            try:
+                if p := await self.hg.get_project(ref):
+                    return p, False
+                other_hits = await self.hg.search(ref, self.mc, self.loader, 10)
+            except SourceError:
+                pass
+        if p := _exact(ref, other_hits):
+            return p, False
         if mr_hits:
             return mr_hits[0], False
-        if cf_hits:
-            return cf_hits[0], False
-        raise FernError(f"'{ref}' に一致する Mod が見つかりません")
+        if other_hits:
+            return other_hits[0], False
+        raise FernError(f"'{ref}' に一致する{self.label}が見つかりません")
 
     # --------------------------------------------------------------- versions
 
@@ -224,10 +290,7 @@ class Fern:
         """Newest file for the environment (or the given target), preferring releases."""
         mc, ld = minecraft or self.mc, loader or self.loader
         async with self._sem:
-            if project.source == MODRINTH:
-                files = await self.mr.list_files(project.id, mc, ld)
-            else:
-                files = await self.cf.list_files(project.id, mc, ld)
+            files = await self.src(project.source).list_files(project.id, mc, ld)
         if not files:
             return None
         if not self.config.allow_prerelease:
@@ -236,15 +299,21 @@ class Fern:
                 return releases[0]
         return files[0]
 
-    async def _curseforge_alternative(
+    async def _fallback_alternative(
         self, project: Project, minecraft: str | None = None, loader: str | None = None
     ) -> Project | None:
-        if not self.cf.available:
+        """The same project on the fallback source: CurseForge for mods, Hangar for plugins."""
+        if self.use_curseforge:
+            other = self.cf
+        elif self.use_hangar:
+            other = self.hg
+        else:
             return None
         try:
-            if p := await self.cf.get_project(project.slug):
-                return p
-            hits = await self.cf.search(project.name, minecraft or self.mc, loader or self.loader, 5)
+            if p := await other.get_project(project.slug):
+                if _norm(p.slug) == _norm(project.slug) or _norm(p.name) == _norm(project.name):
+                    return p
+            hits = await other.search(project.name, minecraft or self.mc, loader or self.loader, 5)
             return _exact(project.name, hits)
         except SourceError:
             return None
@@ -265,11 +334,14 @@ class Fern:
             if self._installed_match(project):
                 plan.problems.append(f"{project.name} は既にインストールされています")
                 continue
+            if why := side_conflict(project, self.side):
+                plan.problems.append(f"{project.name} は{why}のため、{SIDE_LABEL[self.side]}環境には入れません")
+                continue
             if any(c.project.id == project.id for c in plan.changes):
                 continue
             file = await self.pick_file(project)
             if file is None and project.source == MODRINTH and not explicit:
-                if alt := await self._curseforge_alternative(project):
+                if alt := await self._fallback_alternative(project):
                     if alt_file := await self.pick_file(alt):
                         project, file = alt, alt_file
             if file is None:
@@ -308,6 +380,9 @@ class Fern:
                         continue
                     if inst := self._installed_match(project):
                         change.depends_on.append(inst.project_id)
+                        continue
+                    if why := side_conflict(project, self.side):
+                        plan.problems.append(f"{change.project.name} の依存 {project.name} は{why}のため入れません")
                         continue
                     planned = next((c for c in plan.changes if _norm(c.project.slug) == _norm(project.slug)), None)
                     if planned:
@@ -397,7 +472,7 @@ class Fern:
             async with dl_sem:
                 say(f"↓ {change.project.name} {f.version}")
                 try:
-                    await self._download(f.url, mods_path / f.filename, f.sha1)  # type: ignore[arg-type]
+                    await self._download(f.url, mods_path / f.filename, f.sha1, f.sha256)  # type: ignore[arg-type]
                 except FernError as e:
                     errors.append(f"{change.project.name}: {e}")
                     return
@@ -421,6 +496,7 @@ class Fern:
                     filename=f.filename,
                     url=f.url,
                     sha1=f.sha1,
+                    sha256=f.sha256,
                     published=f.published,
                     pinned=bool(old and old.pinned),
                     disabled=disabled,
@@ -434,9 +510,9 @@ class Fern:
         self.manifest.save()
         return errors
 
-    async def _download(self, url: str, dest: Path, sha1: str | None) -> None:
+    async def _download(self, url: str, dest: Path, sha1: str | None, sha256: str | None = None) -> None:
         tmp = dest.with_name(f".{dest.name}.part")
-        h = hashlib.sha1()
+        expected, h = (sha1, hashlib.sha1()) if sha1 else (sha256, hashlib.sha256())
         try:
             async with self.client.stream("GET", url) as r:
                 if r.status_code >= 400:
@@ -448,7 +524,7 @@ class Fern:
         except httpx.HTTPError as e:
             tmp.unlink(missing_ok=True)
             raise FernError(f"ダウンロード失敗: {e}") from e
-        if sha1 and h.hexdigest() != sha1.lower():
+        if expected and h.hexdigest() != expected.lower():
             tmp.unlink(missing_ok=True)
             raise FernError("ハッシュが一致しません")
         tmp.replace(dest)
@@ -465,6 +541,11 @@ class Fern:
         mp = MigrationPlan(minecraft, loader)
         if (minecraft, loader) == (self.mc, self.loader):
             raise FernError(f"既に {minecraft} / {loader} です")
+        if is_plugin_loader(loader) != is_plugin_loader(self.loader):
+            raise FernError(
+                f"{self.loader} ({self.label}) から {loader} ({content_label(loader)}) には切り替えられません。"
+                "別の環境を作成してください"
+            )
         try:
             known = await self.mr.game_versions(include_snapshots=True)
         except SourceError:
@@ -484,8 +565,8 @@ class Fern:
                     return
                 file = await self.pick_file(project, minecraft, loader)
                 if file is None and project.source == MODRINTH:
-                    # Modrinth first, CurseForge as the fallback, same as when adding
-                    if alt := await self._curseforge_alternative(project, minecraft, loader):
+                    # Modrinth first, then the fallback source, same as when adding
+                    if alt := await self._fallback_alternative(project, minecraft, loader):
                         if file := await self.pick_file(alt, minecraft, loader):
                             project = alt
             except SourceError as e:
@@ -517,6 +598,10 @@ class Fern:
     async def _file_supports(self, mod: InstalledMod, minecraft: str, loader: str) -> bool:
         if mod.source == MODRINTH:
             f = await self.mr.get_file(mod.version_id)
+        elif mod.source == HANGAR:
+            f = await self.hg.get_file(mod.version_id, loader)
+            # proxy builds list proxy versions, not Minecraft versions
+            return bool(f and (minecraft in f.game_versions or hangar.PLATFORMS[loader] not in hangar.MC_VERSIONED))
         else:
             f = await self.cf.get_file(mod.project_id, mod.version_id)
         return bool(f and minecraft in f.game_versions and set(compatible_loaders(loader)) & set(f.loaders))
@@ -609,6 +694,31 @@ class Fern:
         self.manifest.save()
         return mod
 
+    async def set_side(self, side: str | None) -> list[tuple[InstalledMod, str]]:
+        """Set the environment's side. Returns installed mods that don't run there, with the reason."""
+        if is_plugin_loader(self.loader):
+            raise FernError("プラグイン環境は常にサーバー用です")
+        if side and side not in SIDES:
+            raise FernError(f"side は {' / '.join(SIDES)} のいずれかです")
+        self.manifest.side = side or None
+        self.manifest.save()
+        return await self.side_conflicts()
+
+    async def side_conflicts(self) -> list[tuple[InstalledMod, str]]:
+        """Installed mods that don't run on the environment's side."""
+        if not self.side:
+            return []
+
+        async def check(m: InstalledMod) -> str | None:
+            try:
+                p = await self.project(m.source, m.project_id)
+            except SourceError:
+                return None
+            return side_conflict(p, self.side) if p else None
+
+        reasons = await asyncio.gather(*(check(m) for m in self.manifest.mods))
+        return [(m, why) for m, why in zip(self.manifest.mods, reasons) if why]
+
     def toggle(self, key: str) -> InstalledMod:
         mod = self._require(key)
         src = self.manifest.mods_path / mod.disk_name
@@ -650,12 +760,22 @@ class Fern:
         except SourceError as e:
             say(str(e))
         rest = [p for p in jars if p not in matched]
-        if rest and self.cf.available:
+        if rest and self.use_curseforge:
             say(f"{len(rest)} 個を CurseForge で照合中…")
             fps = {p: await asyncio.to_thread(curseforge_fingerprint, p) for p in rest}
             try:
                 by_fp = await self.cf.identify(list(fps.values()))
                 matched |= {p: by_fp[fp] for p, fp in fps.items() if fp in by_fp}
+            except SourceError as e:
+                say(str(e))
+        rest = [p for p in jars if p not in matched]
+        sha256s: dict[Path, str] = {}
+        if rest and self.use_hangar:
+            say(f"{len(rest)} 個を Hangar で照合中…")
+            sha256s = {p: await asyncio.to_thread(sha256_file, p) for p in rest}
+            try:
+                by_sha256 = await self.hg.identify(list(sha256s.values()), self.loader)
+                matched |= {p: by_sha256[h] for p, h in sha256s.items() if h in by_sha256}
             except SourceError as e:
                 say(str(e))
 
@@ -674,13 +794,16 @@ class Fern:
                 version=f.version,
                 filename=p.name.removesuffix(".disabled"),
                 url=f.url,
-                sha1=sha1s[p],
+                sha1=sha1s[p] if f.source != HANGAR else None,
+                sha256=sha256s.get(p),
                 published=f.published,
                 disabled=disabled,
                 depends_on=[d.project_id for d in f.dependencies if d.required and d.project_id],
             )
             self.manifest.mods.append(mod)
             res.added.append(mod)
+            if why := side_conflict(project, self.side):
+                res.wrong_side.append((mod, why))
         res.unknown += [p.name for p in jars if p not in matched]
         self.manifest.save()
         return res
@@ -701,7 +824,7 @@ class Fern:
             async with sem:
                 say(f"↓ {m.name} {m.version}")
                 try:
-                    await self._download(m.url, mods_path / m.disk_name, m.sha1)
+                    await self._download(m.url, mods_path / m.disk_name, m.sha1, m.sha256)
                     say(f"✓ {m.name}")
                 except FernError as e:
                     errors.append(f"{m.name}: {e}")

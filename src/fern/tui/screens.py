@@ -14,7 +14,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Label, Select, Static
 
 from fern.core import Plan
-from fern.models import LOADERS, SOURCE_SHORT, human_size
+from fern.models import LOADERS, SOURCE_SHORT, default_dir, human_size, is_plugin_loader
 
 
 def plan_renderable(plan: Plan) -> RenderableType:
@@ -103,7 +103,7 @@ class InitScreen(ModalScreen[dict | None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="dialog", classes="panel init") as v:
-            v.border_title = "🌿 新しい Mod 環境"
+            v.border_title = "🌿 新しい環境"
             yield Static(Text.assemble(("場所  ", "dim"), str(self.root)), id="init-path")
             yield Label("名前")
             yield Input(self.root.name, id="init-name")
@@ -114,13 +114,39 @@ class InitScreen(ModalScreen[dict | None]):
                 allow_blank=False,
                 id="init-mc",
             )
-            yield Label("Mod ローダー")
-            yield Select([(l, l) for l in LOADERS], value="fabric", allow_blank=False, id="init-loader")
-            yield Label("mods フォルダ")
+            yield Label("Mod ローダー / サーバー (プラグイン)")
+            yield Select(
+                [(f"{l}  (プラグイン)" if is_plugin_loader(l) else l, l) for l in LOADERS],
+                value="fabric",
+                allow_blank=False,
+                id="init-loader",
+            )
+            yield Label("用途", id="init-side-label")
+            yield Select(
+                [("指定なし (クライアント / サーバー両用)", "none"),
+                 ("クライアント (サーバー専用 Mod を除外)", "client"),
+                 ("サーバー (クライアント専用 Mod を除外)", "server")],
+                value="none",
+                allow_blank=False,
+                id="init-side",
+            )
+            yield Label("jar を置くフォルダ")
             yield Input("mods", id="init-mods")
             with Horizontal(id="init-buttons"):
                 yield Button("作成", variant="success", id="init-ok")
                 yield Button("終了", id="init-cancel")
+
+    def on_select_changed(self, event: Select.Changed) -> None:
+        if event.select.id != "init-loader":
+            return
+        # follow the loader unless the user typed their own folder
+        mods = self.query_one("#init-mods", Input)
+        if mods.value.strip() in ("", "mods", "plugins"):
+            mods.value = default_dir(str(event.value))
+        # plugin environments are always servers
+        plugin = is_plugin_loader(str(event.value))
+        self.query_one("#init-side", Select).display = not plugin
+        self.query_one("#init-side-label").display = not plugin
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "init-cancel":
@@ -131,7 +157,8 @@ class InitScreen(ModalScreen[dict | None]):
                 "name": self.query_one("#init-name", Input).value.strip() or self.root.name,
                 "minecraft": str(self.query_one("#init-mc", Select).value),
                 "loader": str(self.query_one("#init-loader", Select).value),
-                "mods_dir": self.query_one("#init-mods", Input).value.strip() or "mods",
+                "mods_dir": self.query_one("#init-mods", Input).value.strip() or None,
+                "side": None if (side := str(self.query_one("#init-side", Select).value)) == "none" else side,
             }
         )
 
@@ -141,22 +168,23 @@ class InitScreen(ModalScreen[dict | None]):
 
 HELP_SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
     ("プロンプト", [
-        ("テキスト + Enter", "Mod を検索 (Modrinth → CurseForge)"),
+        ("テキスト + Enter", "検索 (Modrinth → CurseForge / Hangar)"),
         ("/", "コマンド一覧 (Tab で補完, ↑↓ で選択)"),
         ("↑ / ↓", "入力履歴"),
     ]),
     ("コマンド", [
-        ("/add <mod>", "Mod を追加 (slug / 名前 / URL / mr:x / cf:x, 依存も自動追加)"),
+        ("/add <mod>", "追加 (slug / 名前 / URL / mr:x / cf:x / hg:x, 依存も自動追加)"),
         ("/remove <mod>", "Mod を削除"),
         ("/update [mod]", "更新 (引数なしで全て)"),
         ("/check", "更新を確認"),
         ("/pin /unpin <mod>", "バージョン固定 / 解除"),
         ("/toggle <mod>", "有効 / 無効 (.disabled)"),
         ("/migrate <ver> [loader]", "Minecraft バージョン / ローダーを切り替え (Mod も入れ替え)"),
-        ("/scan", "mods フォルダの未登録 jar を識別して取り込む"),
+        ("/scan", "mods / plugins フォルダの未登録 jar を識別して取り込む"),
         ("/sync", "fern.toml にあって手元にない jar を取得"),
         ("/cf-key <KEY>", "CurseForge API キーを設定"),
         ("/prerelease on|off", "beta / alpha を許可"),
+        ("/side client|server|none", "Mod 環境の用途 (合わない Mod を除外)"),
         ("/clear /help /quit", ""),
     ]),
     ("一覧でのキー", [

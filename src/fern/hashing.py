@@ -1,4 +1,4 @@
-"""File hashing: SHA-1 for Modrinth/CurseForge verification, MurmurHash2 for CurseForge fingerprints."""
+"""File hashing: SHA-1 for Modrinth/CurseForge, SHA-256 for Hangar, MurmurHash2 for CurseForge fingerprints."""
 
 from __future__ import annotations
 
@@ -11,12 +11,20 @@ _MASK = 0xFFFFFFFF
 _WHITESPACE = bytes((9, 10, 13, 32))
 
 
-def sha1_file(path: Path) -> str:
-    h = hashlib.sha1()
+def _digest(path: Path, algo: str) -> str:
+    h = hashlib.new(algo)
     with path.open("rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def sha1_file(path: Path) -> str:
+    return _digest(path, "sha1")
+
+
+def sha256_file(path: Path) -> str:
+    return _digest(path, "sha256")
 
 
 def murmur2(data: bytes, seed: int = 1) -> int:

@@ -13,9 +13,20 @@ class SourceError(Exception):
     pass
 
 
+# Loaders whose files also run on the key: Quilt loads Fabric mods; Paper runs
+# Spigot/Bukkit plugins; Purpur is a Paper fork; Waterfall is a BungeeCord fork.
+# Folia is left on its own: plugins must declare Folia support explicitly.
+_COMPATIBLE = {
+    "quilt": ["quilt", "fabric"],
+    "purpur": ["purpur", "paper", "spigot", "bukkit"],
+    "paper": ["paper", "spigot", "bukkit"],
+    "spigot": ["spigot", "bukkit"],
+    "waterfall": ["waterfall", "bungeecord"],
+}
+
+
 def compatible_loaders(loader: str) -> list[str]:
-    # Quilt can load Fabric mods.
-    return ["quilt", "fabric"] if loader == "quilt" else [loader]
+    return _COMPATIBLE.get(loader, [loader])
 
 
 def make_client() -> httpx.AsyncClient:

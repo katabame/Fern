@@ -22,7 +22,7 @@ from fern import __version__
 from fern.config import Config
 from fern.core import Change, Fern, FernError, MigrationPlan, Plan, init_environment
 from fern.manifest import InstalledMod, Manifest, ManifestError, find_manifest
-from fern.models import CURSEFORGE, MODRINTH, SOURCE_SHORT, Project, human_count, human_size
+from fern.models import CURSEFORGE, HANGAR, MODRINTH, SIDE_LABEL, SOURCE_SHORT, Project, human_count, human_size
 from fern.sources import SourceError, make_client
 from fern.sources.modrinth import Modrinth
 from fern.tui.i18n import THEME_PLACEHOLDER, JaCommandPalette, localize_bindings
@@ -31,12 +31,12 @@ from fern.tui.screens import ChoiceScreen, ConfirmScreen, HelpScreen, InitScreen
 localize_bindings()
 
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
-SRC_STYLE = {MODRINTH: "bold green", CURSEFORGE: "bold #f16436"}
+SRC_STYLE = {MODRINTH: "bold green", CURSEFORGE: "bold #f16436", HANGAR: "bold #3b82f6"}
 
 COMMANDS: list[tuple[str, str, bool]] = [
     # name, description, takes arguments
     ("search", "Mod を検索", True),
-    ("add", "Mod を追加 (slug / 名前 / URL / mr:x / cf:x)", True),
+    ("add", "追加 (slug / 名前 / URL / mr:x / cf:x / hg:x)", True),
     ("remove", "Mod を削除", True),
     ("update", "Mod を更新 (引数なしで全て)", False),
     ("check", "更新を確認", False),
@@ -44,10 +44,11 @@ COMMANDS: list[tuple[str, str, bool]] = [
     ("unpin", "固定を解除", True),
     ("toggle", "有効 / 無効を切り替え", True),
     ("migrate", "Minecraft バージョン / ローダーを切り替え (<version> [loader])", True),
-    ("scan", "mods フォルダの未登録 jar を取り込む", False),
+    ("scan", "mods / plugins フォルダの未登録 jar を取り込む", False),
     ("sync", "不足している jar をダウンロード", False),
     ("cf-key", "CurseForge API キーを設定", True),
     ("prerelease", "beta / alpha を許可 (on|off)", True),
+    ("side", "Mod 環境の用途を切り替え (client|server|none)", True),
     ("clear", "アクティビティをクリア", False),
     ("help", "ヘルプ", False),
     ("quit", "終了", False),
@@ -235,14 +236,20 @@ class FernApp(App):
                 self.exit(message=str(e))
                 return
         self.fern = Fern(manifest, Config.load())
-        if not self.fern.cf.available:
+        if self.fern.label != "Mod":
+            for table in ("#installed", "#results"):
+                self.query_one(table, DataTable).columns["name"].label = Text(self.fern.label)
+                self.query_one(table, DataTable).refresh()
+            extra = " → Hangar" if self.fern.use_hangar else " のみ"
+            self.log_line(f"[dim]{manifest.loader} サーバーのプラグイン環境です (Modrinth{extra})[/]")
+        elif not self.fern.cf.available:
             self.log_line("[dim]CurseForge API キー未設定のため Modrinth のみ使用します (/cf-key で設定)[/]")
         self.refresh_installed()
         self.query_one("#prompt", Input).focus()
         if manifest.mods:
             self.check_updates(quiet=True)
         elif manifest.mods_path.exists() and any(manifest.mods_path.glob("*.jar")):
-            self.log_line("mods フォルダに未登録の jar があります。[b]/scan[/] で取り込めます")
+            self.log_line(f"{manifest.mods_dir} フォルダに未登録の jar があります。[b]/scan[/] で取り込めます")
 
     async def on_unmount(self) -> None:
         if self.fern:
@@ -263,11 +270,17 @@ class FernApp(App):
             t.append("  │  ", "dim").append(m.name, "bold")
             t.append("  │  ", "dim").append("Minecraft ", "dim").append(m.minecraft, "bold cyan")
             t.append(" · ", "dim").append(m.loader, "bold magenta")
-            t.append("  │  ", "dim").append(f"{len(m.mods)} mods", "bold")
+            if self.fern.side:
+                t.append(" · ", "dim").append(self.fern.side, "bold #7aa2f7")
+            t.append("  │  ", "dim").append(f"{len(m.mods)} {'plugins' if self.fern.label != 'Mod' else 'mods'}", "bold")
             if self.updates:
                 t.append(f" · {len(self.updates)} updates", "bold yellow")
             t.append("  │  ", "dim").append("MR ", "dim").append("●", "green")
-            t.append(" CF ", "dim").append("●" if self.fern.cf.available else "○", "#f16436" if self.fern.cf.available else "dim")
+            if self.fern.use_hangar:
+                t.append(" HG ", "dim").append("●", "#3b82f6")
+            elif self.fern.label == "Mod":
+                cf_on = self.fern.use_curseforge
+                t.append(" CF ", "dim").append("●" if cf_on else "○", "#f16436" if cf_on else "dim")
         if self.busy:
             label = next(reversed(self.busy.values()))
             t.append("  │  ", "dim").append(f"{SPINNER[self._spin]} {label}", "yellow")
@@ -323,7 +336,7 @@ class FernApp(App):
                 Text(p.name, "bold"),
                 Text(human_count(p.downloads), "dim"),
                 Text("✓", "green") if installed else Text(""),
-                Text(p.summary[:90] + ("…" if len(p.summary) > 90 else ""), "dim"),
+                Text((one_line := " ".join(p.summary.split()))[:90] + ("…" if len(one_line) > 90 else ""), "dim"),
                 key=f"{p.source}:{p.id}",
             )
         table.border_title = f"² search: {self.last_query}"
@@ -551,7 +564,7 @@ class FernApp(App):
                 self.refresh_installed()
             case "migrate" | "minecraft" | "mc":
                 if not args or len(args) > 2:
-                    self.log_line("[yellow]使い方:[/] /migrate <Minecraft バージョン> [fabric|forge|neoforge|quilt]")
+                    self.log_line("[yellow]使い方:[/] /migrate <Minecraft バージョン> [ローダー]")
                 else:
                     self.do_migrate(args[0], args[1].lower() if len(args) > 1 else None)
             case "scan":
@@ -570,6 +583,8 @@ class FernApp(App):
                 cfg.allow_prerelease = (args[0].lower() if args else "") in ("on", "true", "1", "yes")
                 cfg.save()
                 self.log_line(f"prerelease = {'on' if cfg.allow_prerelease else 'off'}")
+            case "side":
+                self.do_side(args[0].lower() if args else None)
             case "clear":
                 self.query_one("#log", RichLog).clear()
             case "help" | "h":
@@ -800,11 +815,39 @@ class FernApp(App):
             self.log_line(f"[yellow]?[/] {u} [dim]— どのソースでも識別できませんでした[/]")
         for m in res.missing:
             self.log_line(f"[red]![/] {m.filename} が見つかりません [dim](/sync で再取得)[/]")
+        self._report_side_conflicts(res.wrong_side)
         if not (res.added or res.unknown or res.missing):
-            self.log_line("[green]✓[/] mods フォルダとマニフェストは一致しています")
+            self.log_line("[green]✓[/] フォルダとマニフェストは一致しています")
         self.refresh_installed()
         if res.added:
             self.check_updates(quiet=True)
+
+    def _report_side_conflicts(self, conflicts) -> None:
+        if conflicts and self.fern and self.fern.side:
+            for m, why in conflicts:
+                self.log_line(f"[yellow]![/] {m.name} は{why}です [dim]({SIDE_LABEL[self.fern.side]}環境では不要 · /remove {m.slug})[/]")
+
+    @work(group="ops")
+    async def do_side(self, side: str | None) -> None:
+        if not self.fern:
+            return
+        if side is None:
+            current = f"{SIDE_LABEL[self.fern.side]}用" if self.fern.side else "指定なし (両用)"
+            self.log_line(f"用途: {current}  [dim](/side client|server|none)[/]")
+            self._report_side_conflicts(await self.fern.side_conflicts())
+            return
+        async with self.op_lock:
+            token = self._busy_start("用途を確認中")
+            try:
+                conflicts = await self.fern.set_side(None if side == "none" else side)
+            except FernError as e:
+                self.log_line(f"[yellow]![/] {e}")
+                return
+            finally:
+                self._busy_end(token)
+        self.log_line(f"[green]✓[/] 用途を{SIDE_LABEL[self.fern.side] + '用' if self.fern.side else '指定なし'}にしました")
+        self._report_side_conflicts(conflicts)
+        self._render_topbar()
 
     @work(group="ops")
     async def do_sync(self) -> None:
