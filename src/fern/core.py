@@ -49,13 +49,18 @@ class FernError(Exception):
 
 @dataclass
 class Change:
-    kind: str  # "install" | "update"
+    kind: str  # "install" | "update" | "switch" (to a chosen version, older or newer)
     file: ModFile
     project: Project
     old: InstalledMod | None = None
     dependency: bool = False
     reason: str = ""
     depends_on: list[str] = field(default_factory=list)
+    pin: bool = False  # pin the mod once it's in place
+
+    @property
+    def downgrade(self) -> bool:
+        return bool(self.old and self.old.published and self.file.published and self.file.published < self.old.published)
 
 
 @dataclass
@@ -455,6 +460,40 @@ class Fern:
         await self._expand_dependencies(plan)
         return plan
 
+    # -------------------------------------------------------- choose a version
+
+    async def mod_versions(self, key: str) -> tuple[InstalledMod, list[ModFile]]:
+        """Every file of an installed mod for this environment, newest first (prereleases included)."""
+        mod = self._require(key)
+        project = await self.project(mod.source, mod.project_id)
+        if not project:
+            raise FernError(f"{mod.name}: プロジェクトが見つかりません")
+        async with self._sem:
+            files = await self.src(project.source).list_files(project.id, self.mc, self.loader)
+        for f in files:
+            f.project = project
+        return mod, files
+
+    async def plan_switch(self, key: str, version: str | ModFile, pin: bool = True) -> Plan:
+        """Replace an installed mod with another of its versions (usually an older one).
+
+        ``version`` is a file from ``mod_versions()``, or its version id / version name.
+        With ``pin``, the mod is pinned afterwards so that `update` doesn't undo the switch.
+        """
+        if isinstance(version, ModFile):
+            mod, file = self._require(key), version
+        else:
+            mod, files = await self.mod_versions(key)
+            file = next((f for f in files if version in (f.version_id, f.version)), None)
+            if not file:
+                raise FernError(f"{mod.name} に {self.mc} / {self.loader} 用の '{version}' はありません")
+        if file.version_id == mod.version_id:
+            raise FernError(f"{mod.name} は既に {file.version} です")
+        project = file.project or await self.project(mod.source, mod.project_id)
+        plan = Plan([Change("switch", file, project, old=mod, dependency=mod.dependency, pin=pin)])
+        await self._expand_dependencies(plan)
+        return plan
+
     # ------------------------------------------------------------------ execute
 
     async def execute(self, plan: Plan, progress: Progress | None = None, backup: Path | None = None) -> list[str]:
@@ -503,7 +542,7 @@ class Fern:
                     sha1=f.sha1,
                     sha256=f.sha256,
                     published=f.published,
-                    pinned=bool(old and old.pinned),
+                    pinned=bool(old and old.pinned) or change.pin,
                     disabled=disabled,
                     dependency=change.dependency,
                     depends_on=depends_on,
@@ -710,6 +749,22 @@ class Fern:
         if found and server_sw.version_key(found.build) > server_sw.version_key(current.build):
             return found
         return None
+
+    async def server_builds(self) -> list[ServerInstall]:
+        """Every build of the installed (or the environment's) server software, newest first."""
+        software = self.manifest.server.software if self.manifest.server else self.loader
+        if why := self.server_reason(software):
+            raise FernError(why)
+        return await server_sw.builds(self.client, software, self.mc)
+
+    async def server_build(self, build: str | ServerInstall) -> ServerInstall:
+        """A build from ``server_builds()`` (or its build id / version), ready to install."""
+        if isinstance(build, str):
+            found = next((b for b in await self.server_builds() if build in (b.build, b.version)), None)
+            if not found:
+                raise FernError(f"{self.loader} {self.mc} にビルド '{build}' はありません")
+            build = found
+        return await server_sw.complete(self.client, build)
 
     async def install_server(
         self, release: ServerInstall, progress: Progress | None = None, backup: Path | None = None

@@ -77,7 +77,7 @@ fern                     # TUI を起動 (fern.toml がなければ初期設定�
 
 - プロンプトに文字を入力して Enter → 検索。検索結果で Enter → 追加（依存を含む確認画面が出ます）
 - `/` でコマンド一覧を表示し、Tab で補完します。↑↓ で入力履歴をたどれます
-- 一覧でのキー: `u` 更新 / `U` 全更新 / `c` 更新確認 / `d` 削除 / `p` 固定 / `Space` 有効・無効 / `o` ブラウザで開く / `?` ヘルプ / `q` 終了
+- 一覧でのキー: `u` 更新 / `U` 全更新 / `c` 更新確認 / `v` バージョンを選んで切り替え / `d` 削除 / `p` 固定 / `Space` 有効・無効 / `o` ブラウザで開く / `?` ヘルプ / `q` 終了
 - `Ctrl+P` でコマンドパレットを開き、テーマも変更できます
 
 ### CLI
@@ -91,6 +91,8 @@ fern update --check                # 更新の確認だけ
 fern update -y                     # すべて更新
 fern remove iris
 fern pin sodium | fern unpin sodium
+fern versions sodium               # この環境で使えるバージョンの一覧
+fern switch sodium                 # 一覧から選んで切り替え (ダウングレード)
 fern toggle lithium                # *.jar.disabled にして無効化
 fern migrate 1.20.1                # Minecraft バージョンを切り替え (Mod も入れ替え)
 fern migrate 1.21.1 -l neoforge -u remove   # ローダーも変更。非対応 Mod は削除
@@ -107,6 +109,29 @@ fern -C path/to/instance list      # 別のディレクトリを対象にする
 2. 入れ替える Mod、そのまま使える Mod、対応ファイルがない Mod を一覧で確認できます
 3. 対応ファイルがない Mod は、無効化（既定）・削除・そのまま残す、から選べます（`-u disable|remove|keep`）
 4. 置き換える前の jar と `fern.toml` を `.fern/backups/<日時>-<元のバージョン>/` に保存します。ダウンロードに失敗した場合は自動で元の状態に戻します
+
+## 特定のバージョンに戻す（ダウングレード）
+
+Mod・プラグインやサーバー本体を、API から取得した公開バージョンの一覧から選んで入れ替えられます。新しいバージョンを選ぶこともできます。
+
+- **TUI**: 一覧で対象を選んで `v`。バージョン一覧が開くので、↑↓ で選んで Enter → 確認画面で `y`（`/versions <mod>` や `/versions server` でも開けます）
+- **CLI**:
+
+```sh
+fern versions sodium              # 一覧 (現在のものに印)
+fern switch sodium                # 番号を選んで切り替え
+fern switch sodium 0.5.11         # バージョン名 (または ID) を直接指定
+fern switch sodium 0.5.11 --no-pin
+fern server versions              # サーバー本体のビルド一覧
+fern server switch                # 番号を選んで切り替え
+fern server switch 1.21.4-230     # ビルドを直接指定
+```
+
+- 一覧に出るのは、環境の Minecraft バージョンとローダーに合うものだけです（beta / alpha も含みます）
+- Mod・プラグインは切り替えた後に自動で**固定**され、`update` で最新に戻されません。`fern unpin`（TUI では `p`）で解除できます
+- 必要な依存が足りなくなる場合は、一緒に追加します
+- サーバー本体は固定されないので、新しいビルドがあれば引き続き `↑` で知らせます。置き換えた古い本体は `.fern/backups/` に移ります
+- 一覧は新しい順で、サーバー本体は最大 100 件、Hangar のプラグインは最新 25 件とリリース版 25 件です
 
 ## サーバープラグイン
 
@@ -154,6 +179,7 @@ fern side server                              # 既存の環境を切り替え�
 fern server            # 状態と更新の有無（TUI では /server）
 fern server install    # 最新の安定版を導入（/server install）
 fern server update     # 新しいビルドに更新（/server update）
+fern server switch     # ビルド一覧から選んで切り替え（一覧で v）
 fern server remove     # 管理対象から外す（ファイルはバックアップへ移動）
 ```
 

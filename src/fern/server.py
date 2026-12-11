@@ -327,6 +327,204 @@ async def _quilt(client, minecraft: str, prerelease: bool) -> ServerInstall | No
     )
 
 
+# --- every build, for choosing an older one ---------------------------------
+
+BUILDS_LIMIT = 100  # newest first; enough to step back a few months
+
+
+async def builds(client: httpx.AsyncClient, software: str, minecraft: str) -> list[ServerInstall]:
+    """The builds of ``software`` for ``minecraft``, newest first, at most BUILDS_LIMIT.
+
+    Entries may lack their hash (and, for Sponge, the download URL): pass the chosen one
+    through ``complete()`` before installing it.
+    """
+    if why := unsupported_reason(software):
+        raise SourceError(why)
+    lister = {
+        "paper": _fill_builds, "folia": _fill_builds, "velocity": _fill_builds, "waterfall": _fill_builds,
+        "purpur": _purpur_builds, "bungeecord": _bungeecord_builds, "sponge": _sponge_builds,
+        "fabric": _fabric_builds, "forge": _forge_builds, "neoforge": _neoforge_builds, "quilt": _quilt_builds,
+    }[software]
+    return (await lister(client, software, minecraft))[:BUILDS_LIMIT]
+
+
+def _fill_entry(software: str, version: str, b: dict) -> ServerInstall | None:
+    dl = (b.get("downloads") or {}).get("server:default")
+    if not dl:
+        return None
+    sha256 = (dl.get("checksums") or {}).get("sha256")
+    return ServerInstall(
+        software=software,
+        version=f"{version} #{b['id']}",
+        build=f"{version}-{b['id']}",
+        url=dl["url"],
+        filename=dl["name"],
+        hashes={"sha256": sha256} if sha256 else {},
+        release_type="release" if b.get("channel") in ("STABLE", "RECOMMENDED") else "beta",
+    )
+
+
+async def _fill_builds(client, software: str, minecraft: str) -> list[ServerInstall]:
+    if software in ("velocity", "waterfall"):
+        data = await _json(client, f"{FILL}/projects/{software}") or {}
+        versions = [v for group in (data.get("versions") or {}).values() for v in group][:5]
+    else:
+        versions = [minecraft]
+    out: list[ServerInstall] = []
+    for version in versions:
+        for b in await _json(client, f"{FILL}/projects/{software}/versions/{version}/builds") or []:
+            if e := _fill_entry(software, version, b):
+                if "SNAPSHOT" in version.upper():
+                    e.release_type = "beta"
+                out.append(e)
+        if len(out) >= BUILDS_LIMIT:
+            break
+    return out
+
+
+async def _purpur_builds(client, software: str, minecraft: str) -> list[ServerInstall]:
+    data = await _json(client, f"{PURPUR}/{minecraft}") or {}
+    return [
+        ServerInstall(
+            software="purpur", version=f"{minecraft} #{n}", build=f"{minecraft}-{n}",
+            url=f"{PURPUR}/{minecraft}/{n}/download", filename=f"purpur-{minecraft}-{n}.jar",
+        )
+        for n in reversed((data.get("builds") or {}).get("all") or [])
+    ]
+
+
+async def _bungeecord_builds(client, software: str, minecraft: str) -> list[ServerInstall]:
+    data = await _json(client, f"{BUNGEE_JOB}/api/json", {"tree": "builds[number,result]"}) or {}
+    return [
+        ServerInstall(
+            software="bungeecord", version=f"#{b['number']}", build=str(b["number"]),
+            url=f"{BUNGEE_JOB}/{b['number']}/artifact/bootstrap/target/BungeeCord.jar", filename="BungeeCord.jar",
+        )
+        for b in data.get("builds") or []
+        if b.get("result") == "SUCCESS"
+    ]
+
+
+async def _sponge_builds(client, software: str, minecraft: str) -> list[ServerInstall]:
+    # the newest page is often all release candidates: fetch the recommended ones as well
+    params = {"tags": f"minecraft:{minecraft}", "limit": BUILDS_LIMIT}
+    artifacts: dict[str, dict] = {}
+    for extra in ({}, {"recommended": "true"}):
+        data = await _json(client, f"{SPONGE}/versions", {**params, **extra}) or {}
+        artifacts.update(data.get("artifacts") or {})
+    return [
+        ServerInstall(
+            software="sponge", version=v, build=v, url="", filename=f"spongevanilla-{v}-universal.jar",
+            release_type="release" if artifacts[v].get("recommended") else "beta",
+        )
+        for v in sorted(artifacts, key=version_key, reverse=True)
+    ]
+
+
+async def _fabric_builds(client, software: str, minecraft: str) -> list[ServerInstall]:
+    loaders = await _json(client, f"{FABRIC_META}/versions/loader/{minecraft}") or []
+    installers = await _json(client, f"{FABRIC_META}/versions/installer") or []
+    installer = next((i for i in installers if i.get("stable")), installers[0] if installers else None)
+    if not installer:
+        return []
+    iv = installer["version"]
+    return [
+        ServerInstall(
+            software="fabric", version=f"loader {l['loader']['version']}", build=f"{l['loader']['version']}+{iv}",
+            url=f"{FABRIC_META}/versions/loader/{minecraft}/{l['loader']['version']}/{iv}/server/jar",
+            filename=f"fabric-server-mc.{minecraft}-loader.{l['loader']['version']}-launcher.{iv}.jar",
+            release_type="release" if l["loader"].get("stable") else "beta",
+        )
+        for l in loaders  # newest first
+    ]
+
+
+async def _forge_builds(client, software: str, minecraft: str) -> list[ServerInstall]:
+    metadata = await _text(client, f"{FORGE_MAVEN}/maven-metadata.xml") or ""
+    prefix = f"{minecraft}-"
+    versions = [v.removeprefix(prefix) for v in re.findall(r"<version>([^<]+)</version>", metadata) if v.startswith(prefix)]
+    promos = ((await _json(client, FORGE_PROMOTIONS)) or {}).get("promos", {})
+    recommended = promos.get(f"{minecraft}-recommended")
+    out = []
+    for v in sorted(versions, key=version_key, reverse=True):
+        full = f"{minecraft}-{v}"
+        newer_than_recommended = not recommended or version_key(v) > version_key(recommended)
+        out.append(ServerInstall(
+            software="forge", version=v, build=v,
+            url=f"{FORGE_MAVEN}/{full}/forge-{full}-installer.jar", filename=f"forge-{full}-installer.jar",
+            installer=["--installServer"], release_type="beta" if newer_than_recommended else "release",
+        ))
+    return out
+
+
+async def _neoforge_builds(client, software: str, minecraft: str) -> list[ServerInstall]:
+    metadata, base = None, ""
+    for base in NEOFORGE_MAVENS:
+        try:
+            if metadata := await _text(client, f"{base}/maven-metadata.xml"):
+                break
+        except SourceError:
+            continue
+    if not metadata:
+        raise SourceError("NeoForge のバージョン一覧を取得できませんでした")
+    prefix = neoforge_prefix(minecraft)
+    versions = [v for v in re.findall(r"<version>([^<]+)</version>", metadata) if v.startswith(prefix)]
+    return [
+        ServerInstall(
+            software="neoforge", version=v, build=v,
+            url=f"{base}/{v}/neoforge-{v}-installer.jar", filename=f"neoforge-{v}-installer.jar",
+            installer=["--install-server"], release_type="beta" if "beta" in v or "alpha" in v else "release",
+        )
+        for v in sorted(versions, key=version_key, reverse=True)
+    ]
+
+
+async def _quilt_builds(client, software: str, minecraft: str) -> list[ServerInstall]:
+    loaders = await _json(client, f"{QUILT_META}/versions/loader/{minecraft}") or []
+    installers = await _json(client, f"{QUILT_META}/versions/installer") or []
+    if not installers:
+        return []
+    inst = installers[0]
+    sha256 = (inst.get("hashes") or {}).get("sha256")
+    names = sorted((l["loader"]["version"] for l in loaders), key=version_key, reverse=True)
+    return [
+        ServerInstall(
+            software="quilt", version=f"loader {v}", build=v, url=inst["url"], filename=inst["url"].rsplit("/", 1)[1],
+            hashes={"sha256": sha256} if sha256 else {},
+            installer=["install", "server", minecraft, v, "--download-server", "--install-dir=."],
+            release_type="beta" if re.search(r"beta|pre|rc", v) else "release",
+        )
+        for v in names
+    ]
+
+
+async def complete(client: httpx.AsyncClient, release: ServerInstall) -> ServerInstall:
+    """Fill in what ``builds()`` leaves out for one entry: its hash, and Sponge's download URL."""
+    if release.hashes and release.url:
+        return release
+    if release.software == "purpur":
+        mc, n = release.build.rsplit("-", 1)
+        info = await _json(client, f"{PURPUR}/{mc}/{n}") or {}
+        if info.get("md5"):
+            release.hashes = {"md5": info["md5"]}
+    elif release.software in ("forge", "neoforge"):
+        sha1 = await _text(client, release.url + ".sha1")
+        if sha1 and sha1.strip():
+            release.hashes = {"sha1": sha1.split()[0]}
+    elif release.software == "sponge":
+        info = await _json(client, f"{SPONGE}/versions/{release.build}") or {}
+        asset = next(
+            (a for a in info.get("assets", []) if a.get("classifier") == "universal" and a.get("extension") == "jar"), None
+        )
+        if not asset:
+            raise SourceError(f"SpongeVanilla {release.version} の jar が見つかりません")
+        release.url = asset["downloadUrl"]
+        release.filename = asset["downloadUrl"].rsplit("/", 1)[1]
+        if asset.get("sha1"):
+            release.hashes = {"sha1": asset["sha1"]}
+    return release
+
+
 # --- installing -------------------------------------------------------------
 
 

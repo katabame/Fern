@@ -11,7 +11,8 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Button, Input, Label, Select, Static
+from textual.widgets import Button, Input, Label, OptionList, Select, Static
+from textual.widgets.option_list import Option
 
 from fern.core import Plan
 from fern.models import LOADERS, SOURCE_SHORT, default_dir, human_size, is_plugin_loader
@@ -25,7 +26,10 @@ def plan_renderable(plan: Plan) -> RenderableType:
     t.add_column(width=2)
     t.add_column(justify="right", width=9)
     for c in plan.changes:
-        mark = Text("+", "bold green") if c.kind == "install" else Text("↑", "bold yellow")
+        if c.kind == "install":
+            mark = Text("+", "bold green")
+        else:
+            mark = Text("↓", "bold cyan") if c.downgrade else Text("↑", "bold yellow")
         name = Text(c.project.name, "bold")
         if c.dependency and c.kind == "install":
             name.append("  dep", "dim")
@@ -35,6 +39,8 @@ def plan_renderable(plan: Plan) -> RenderableType:
         ver.append(c.file.version, "cyan")
         if c.file.release_type != "release":
             ver.append(f" {c.file.release_type}", "magenta")
+        if c.pin:
+            ver.append("  固定", "dim")
         if not c.file.url:
             ver = Text("手動ダウンロードが必要", "red")
         t.add_row(mark, name, ver, SOURCE_SHORT[c.file.source], human_size(c.file.size))
@@ -90,6 +96,43 @@ class ChoiceScreen(ModalScreen[str | None]):
 
     def action_pick(self, value: str | None) -> None:
         self.dismiss(value)
+
+
+class VersionScreen(ModalScreen[int | None]):
+    """Pick one version from a list (newest first). Returns its index, or None."""
+
+    BINDINGS = [Binding("escape,q", "pick_none", "キャンセル")]
+
+    def __init__(self, title: str, rows: list[tuple[str, str, str, bool]]) -> None:
+        # rows: (version, release type, published date, is current)
+        super().__init__()
+        self._title, self._rows = title, rows
+
+    def compose(self) -> ComposeResult:
+        width = max((len(v) for v, *_ in self._rows), default=10)
+        options = []
+        for i, (version, kind, date, current) in enumerate(self._rows):
+            line = Text(version.ljust(width + 2), "bold" if current else "")
+            line.append(("" if kind == "release" else kind).ljust(8), "magenta")
+            line.append(date[:10].ljust(12), "dim")
+            if current:
+                line.append("← 現在", "green")
+            options.append(Option(line, id=str(i)))
+        with Vertical(id="dialog", classes="panel versions") as v:
+            v.border_title = self._title
+            v.border_subtitle = f"{len(self._rows)} 件 · Enter で選択 · Esc で閉じる"
+            yield OptionList(*options, id="version-list")
+
+    def on_mount(self) -> None:
+        ol = self.query_one(OptionList)
+        ol.highlighted = next((i for i, r in enumerate(self._rows) if r[3]), 0)
+        ol.focus()
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        self.dismiss(int(event.option.id or 0))
+
+    def action_pick_none(self) -> None:
+        self.dismiss(None)
 
 
 class InitScreen(ModalScreen[dict | None]):
@@ -186,6 +229,7 @@ HELP_SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
         ("/prerelease on|off", "beta / alpha を許可"),
         ("/side client|server|none", "Mod 環境の用途 (合わない Mod を除外)"),
         ("/server [install|update]", "サーバー本体 (Paper / Fabric / Forge など) の状態・導入・更新"),
+        ("/versions <mod|server>", "バージョン一覧から選んで切り替え (一覧では v)"),
         ("/self-update", "Fern 本体を最新版に更新 (単体バイナリ)"),
         ("/clear /help /quit", ""),
     ]),
@@ -195,6 +239,7 @@ HELP_SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
         ("u / U", "選択中を更新 / すべて更新"),
         ("c", "更新を確認"),
         ("p", "固定の切り替え"),
+        ("v", "バージョンを選んで切り替え (ダウングレード)"),
         ("Space", "有効 / 無効"),
         ("o", "ブラウザで開く"),
         ("1 / 2", "インストール済み / 検索結果"),

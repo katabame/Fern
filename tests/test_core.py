@@ -15,6 +15,7 @@ JAR_A = b"jar-a-bytes"
 JAR_CF = b"jar-cf-bytes"
 JAR_DEP = b"jar-dep-bytes"
 JAR_A_OLD = b"jar-a-old-bytes"
+JAR_A_PREV = b"jar-a-previous-bytes"
 JAR_DEP_OLD = b"jar-dep-old-bytes"
 JAR_PLUGIN = b"jar-plugin-bytes"
 JAR_HANGAR = b"jar-hangar-bytes"
@@ -55,6 +56,7 @@ MR_PROJECTS = {
 MR_VERSIONS = {
     "AAAA": [mr_version("AAAA", "a2", "2.0-beta", b"newer-beta", vtype="beta", date="2026-03-01"),
              mr_version("AAAA", "a1", "1.0", JAR_A, deps=["DDDD"], date="2026-02-01"),
+             mr_version("AAAA", "a05", "0.95", JAR_A_PREV, deps=["DDDD"], date="2026-01-15"),
              # published *earlier* than a1: migrating must not treat this as a downgrade
              mr_version("AAAA", "a0", "0.9", JAR_A_OLD, deps=["DDDD"], date="2025-06-01", mc="1.20.1")],
     "DDDD": [mr_version("DDDD", "d1", "1.0", JAR_DEP),
@@ -172,7 +174,7 @@ def handler(request: httpx.Request) -> httpx.Response:
             return httpx.Response(200, json={"data": CF_MOD})
     downloads = {
         "/AAAA/a1.jar": JAR_A, "/DDDD/d1.jar": JAR_DEP, "/oldonly-3.0.jar": JAR_CF,
-        "/AAAA/a0.jar": JAR_A_OLD, "/DDDD/d0.jar": JAR_DEP_OLD, "/PPPP/p1.jar": JAR_PLUGIN,
+        "/AAAA/a0.jar": JAR_A_OLD, "/AAAA/a05.jar": JAR_A_PREV, "/AAAA/a2.jar": b"newer-beta", "/DDDD/d0.jar": JAR_DEP_OLD, "/PPPP/p1.jar": JAR_PLUGIN,
         "/SSSS/s1.jar": JAR_CLIENT, "/50/501.jar": JAR_HANGAR, "/51/510.jar": JAR_HANGAR_DEP, "/52/520.jar": JAR_HANGAR,
     }
     if path in downloads and path not in BROKEN:
@@ -450,3 +452,40 @@ async def test_scan_identifies_hangar_jars(tmp_path):
         ("hangar", "HangarOnly", "1.0", sha256(JAR_HANGAR))
     ]
     await fern.close()
+
+
+async def test_mod_versions_lists_every_file_for_the_environment(fern):
+    await fern.execute(await fern.plan_install(["alpha"]))
+    mod, files = await fern.mod_versions("alpha")
+    assert mod.version == "1.0"
+    assert [(f.version, f.release_type) for f in files] == [("2.0-beta", "beta"), ("1.0", "release"), ("0.95", "release")]
+
+
+async def test_switch_to_older_version_pins_it(fern):
+    await fern.execute(await fern.plan_install(["alpha"]))
+    plan = await fern.plan_switch("alpha", "0.95")
+    [change] = plan.changes  # libdep is already there
+    assert (change.kind, change.downgrade, change.pin) == ("switch", True, True)
+    assert not await fern.execute(plan)
+    alpha = fern.manifest.find("alpha")
+    assert (alpha.version, alpha.pinned) == ("0.95", True)
+    assert sorted(p.name for p in fern.manifest.mods_path.iterdir()) == ["AAAA-0.95.jar", "DDDD-1.0.jar"]
+    assert not (await fern.plan_updates()).changes  # pinned: update leaves it alone
+
+
+async def test_switch_without_pin_and_to_newer(fern):
+    await fern.execute(await fern.plan_install(["alpha"]))
+    plan = await fern.plan_switch("alpha", "a2", pin=False)  # by version id, to the newer beta
+    assert (plan.changes[0].downgrade, plan.changes[0].pin) == (False, False)
+    assert not await fern.execute(plan)
+    assert (fern.manifest.find("alpha").version, fern.manifest.find("alpha").pinned) == ("2.0-beta", False)
+
+
+async def test_switch_rejects_current_and_unknown_versions(fern):
+    await fern.execute(await fern.plan_install(["alpha"]))
+    with pytest.raises(FernError, match="既に"):
+        await fern.plan_switch("alpha", "1.0")
+    with pytest.raises(FernError, match="ありません"):
+        await fern.plan_switch("alpha", "9.9")
+    with pytest.raises(FernError, match="インストールされていません"):
+        await fern.plan_switch("nothing", "1.0")

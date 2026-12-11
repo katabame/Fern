@@ -95,7 +95,7 @@ DataTable > .datatable--header {
     padding: 0 1;
 }
 
-ConfirmScreen, ChoiceScreen, InitScreen, HelpScreen {
+ConfirmScreen, ChoiceScreen, InitScreen, HelpScreen, VersionScreen {
     align: center middle;
     background: $background 60%;
 }
@@ -113,6 +113,16 @@ ConfirmScreen, ChoiceScreen, InitScreen, HelpScreen {
     height: auto;
     max-height: 30;
     margin-bottom: 1;
+}
+
+#dialog.versions {
+    height: 80%;
+    max-width: 80;
+}
+
+#version-list {
+    height: 1fr;
+    border: none;
 }
 
 #dialog.init {

@@ -8,7 +8,7 @@ Fern は Minecraft の Mod・プラグイン・サーバー本体を管理する
 uv sync                                    # 依存関係（dev グループ込み）
 uv run pytest -q                           # テスト（CI は 3.12 / 3.13 / 3.14）
 uv run fern                                # TUI（-C DIR で環境フォルダを指定）
-uv run fern <command>                      # CLI（list / search / add / update / migrate / side / server / self-update / config …）
+uv run fern <command>                      # CLI（list / search / add / update / versions / switch / migrate / side / server / self-update / config …）
 uv run --group build pyinstaller --noconfirm --clean fern.spec   # 単体バイナリ → dist/fern
 ```
 
@@ -18,7 +18,7 @@ uv run --group build pyinstaller --noconfirm --clean fern.spec   # 単体バイ�
 - `src/fern/manifest.py`: `fern.toml` の読み書きを担います（`Manifest`、`InstalledMod`、`ServerInstall`）。`[server]` は `[[mods]]` より前に書き出します。
 - `src/fern/models.py`: ローダーの一覧（`MOD_LOADERS` / `PLUGIN_LOADERS`）、`side`、ソースの略号（MR / CF / HG）を定義しています。
 - `src/fern/sources/`: Modrinth・CurseForge・Hangar のクライアントです。`compatible_loaders` はローダー間の互換関係（quilt→fabric、purpur→paper など）を表します。
-- `src/fern/server.py`: サーバー本体のリゾルバです（Paper / Folia / Velocity / Waterfall は Fill v3、Purpur、Fabric、Quilt、Forge、NeoForge、Sponge、BungeeCord）。インストーラー型（Forge / NeoForge）は Java でインストーラーを実行します。Spigot と Bukkit は jar が配布されていないので管理対象外です。
+- `src/fern/server.py`: サーバー本体のリゾルバです（Paper / Folia / Velocity / Waterfall は Fill v3、Purpur、Fabric、Quilt、Forge、NeoForge、Sponge、BungeeCord）。最新版は `latest()`、ダウングレード用のビルド一覧は `builds()` が返し、選んだビルドのハッシュは `complete()` で補います。インストーラー型（Forge / NeoForge）は Java でインストーラーを実行します。Spigot と Bukkit は jar が配布されていないので管理対象外です。
 - `src/fern/selfupdate.py`: GitHub Releases から Fern 自体を更新します。置き換えるのは PyInstaller の単体バイナリ（`sys.frozen`）だけで、検証には SHA-256 を使います。
 - `src/fern/cli.py`: argparse による CLI と、Rich による表示です。
 - `src/fern/tui/`: `app.py`（本体）、`screens.py`（ダイアログとヘルプ）、`i18n.py`（コマンドパレットとキー表示の日本語化）、`app.tcss` です。

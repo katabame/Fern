@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 from rich.console import Console
-from rich.prompt import Confirm
+from rich.prompt import Confirm, IntPrompt
 from rich.table import Table
 
 from fern import __version__
@@ -42,13 +42,15 @@ def _print_plan(plan: Plan, label: str = "Mod") -> None:
         t.add_column("サイズ", justify="right")
         t.add_column("")
         for c in plan.changes:
-            mark = "[green]+[/]" if c.kind == "install" else "[yellow]↑[/]"
+            mark = "[green]+[/]" if c.kind == "install" else "[cyan]↓[/]" if c.downgrade else "[yellow]↑[/]"
             ver = c.file.version if not c.old else f"[dim]{c.old.version}[/] → {c.file.version}"
             note = c.reason
             if not c.file.url:
                 note = "[red]手動ダウンロードが必要[/]"
             elif c.file.release_type != "release":
                 note = f"[magenta]{c.file.release_type}[/] {note}"
+            if c.pin:
+                note = f"{note} 固定します".strip()
             t.add_row(mark, c.project.name, ver, SOURCE_SHORT[c.file.source], human_size(c.file.size), f"[dim]{note}[/]")
         console.print(t)
     for p in plan.problems:
@@ -91,6 +93,55 @@ def _print_migration(mp: MigrationPlan, current: Manifest, unavailable: str) -> 
             console.print(f"    [red]-[/] {m.name} [dim]{m.version}[/]")
 
 
+VersionRow = tuple[str, str, str, bool]  # label, release type, published date, is current
+
+
+def _print_versions(rows: list[VersionRow]) -> None:
+    """Numbered list of versions, newest first."""
+    t = Table(box=None, header_style="bold dim")
+    for col, kw in (("#", {"justify": "right"}), ("バージョン", {}), ("種別", {}), ("公開日", {}), ("", {})):
+        t.add_column(col, **kw)
+    for i, (label, kind, date, current) in enumerate(rows, 1):
+        kind = "" if kind == "release" else f"[magenta]{kind}[/]"
+        t.add_row(f"[dim]{i}[/]", f"[bold]{label}[/]" if current else label, kind, f"[dim]{date[:10]}[/]",
+                  "[green]← 現在[/]" if current else "")
+    console.print(t)
+
+
+def _pick(rows: list[VersionRow], what: str) -> int | None:
+    """Show the versions and ask for one. Returns its index, or None to stop."""
+    _print_versions(rows)
+    if not sys.stdin.isatty():
+        err.print(f"{what}を引数で指定してください")
+        return None
+    n = IntPrompt.ask(f"{what}の番号 (0 で中止)", default=0)
+    return n - 1 if 1 <= n <= len(rows) else None
+
+
+async def _versions(fern: Fern, args: argparse.Namespace) -> int:
+    mod, files = await fern.mod_versions(args.mod)
+    if not files:
+        console.print(f"{mod.name}: {fern.mc} / {fern.loader} 用のファイルがありません")
+        return 1
+    rows = [(f.version, f.release_type, f.published, f.version_id == mod.version_id) for f in files]
+    if args.command == "versions":
+        _print_versions(rows)
+        return 0
+    if args.version:
+        target: str | object = args.version
+    else:
+        console.print(f"[bold]{mod.name}[/] [dim]({fern.mc} / {fern.loader})[/]")
+        i = _pick(rows, "バージョン")
+        if i is None:
+            return 1
+        target = files[i]
+    plan = await fern.plan_switch(args.mod, target, pin=not args.no_pin)  # type: ignore[arg-type]
+    code = await _apply(fern, plan, args.yes)
+    if code == 0 and not args.no_pin:
+        console.print(f"[dim]📌 {mod.name} を固定しました (`fern unpin {mod.slug}` で解除すると update の対象に戻ります)[/]")
+    return code
+
+
 def _server_line(s) -> str:
     pre = f" [magenta]{s.release_type}[/]" if s.release_type != "release" else ""
     return f"[bold]{s.software}[/] {s.version}{pre}"
@@ -115,6 +166,34 @@ async def _server(fern: Fern, args: argparse.Namespace) -> int:
             console.print(f"[yellow]↑[/] 更新があります: {_server_line(newer)}  [dim](`fern server update`)[/]")
         else:
             console.print("[green]✓[/] 最新です")
+        return 0
+
+    if action in ("versions", "switch"):
+        builds = await fern.server_builds()
+        if not builds:
+            err.print(f"{fern.loader} に {fern.mc} 用のビルドがありません")
+            return 1
+        cur = current.build if current else None
+        rows = [(b.version, b.release_type, "", b.build == cur) for b in builds]
+        if action == "versions":
+            _print_versions(rows)
+            return 0
+        if args.build:
+            release = await fern.server_build(args.build)
+        else:
+            i = _pick(rows, "ビルド")
+            if i is None:
+                return 1
+            release = await fern.server_build(builds[i])
+        if current and release.build == current.build:
+            console.print(f"[green]✓[/] 既に {_server_line(current)} です")
+            return 0
+        before = f"{_server_line(current)} → " if current else ""
+        console.print(f"{before}{_server_line(release)}")
+        if not args.yes and not Confirm.ask("このビルドに切り替えますか?", default=True):
+            return 1
+        installed = await fern.install_server(release, say)
+        console.print(f"[green]✓[/] {_server_line(installed)} に切り替えました")
         return 0
 
     if action == "remove":
@@ -267,6 +346,9 @@ async def run(args: argparse.Namespace) -> int:
                 return 0
             return await _apply(fern, plan, args.yes)
 
+        if cmd in ("versions", "switch"):
+            return await _versions(fern, args)
+
         if cmd == "migrate":
             mp = await fern.plan_migration(args.minecraft, args.loader)
             _print_migration(mp, manifest, args.unavailable)
@@ -397,6 +479,15 @@ def build_parser() -> argparse.ArgumentParser:
     for name, desc in (("pin", "バージョンを固定"), ("unpin", "固定を解除"), ("toggle", "有効/無効を切り替え")):
         sub.add_parser(name, help=desc).add_argument("mods", nargs="+")
 
+    s = sub.add_parser("versions", help="Mod の公開バージョン一覧 (この環境で使えるもの)")
+    s.add_argument("mod")
+
+    s = sub.add_parser("switch", help="Mod を指定バージョンに切り替え (ダウングレード)。省略時は一覧から選択")
+    s.add_argument("mod")
+    s.add_argument("version", nargs="?", help="バージョン名またはバージョン ID")
+    s.add_argument("--no-pin", action="store_true", help="切り替え後に固定しない")
+    s.add_argument("-y", "--yes", action="store_true")
+
     s = sub.add_parser("migrate", help="Minecraft バージョン / ローダーを切り替え (Mod も入れ替え)")
     s.add_argument("minecraft", help="切り替え先の Minecraft バージョン")
     s.add_argument("-l", "--loader", choices=LOADERS, help="ローダーも切り替える")
@@ -410,7 +501,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("side", nargs="?", choices=[*SIDES, "none"])
 
     s = sub.add_parser("server", help="サーバー本体 (Paper / Fabric / Forge など) の状態・導入・更新")
-    s.add_argument("action", nargs="?", choices=["status", "install", "update", "remove"])
+    s.add_argument("action", nargs="?", choices=["status", "install", "update", "versions", "switch", "remove"])
+    s.add_argument("build", nargs="?", help="switch: 切り替え先のビルド (省略時は一覧から選択)")
     s.add_argument("-y", "--yes", action="store_true")
 
     sub.add_parser("scan", help="mods / plugins フォルダ内の未登録 jar を識別して取り込む")

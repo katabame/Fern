@@ -46,6 +46,9 @@ def handler(request: httpx.Request) -> httpx.Response:
     if url.host == "files.minecraftforge.net":
         return httpx.Response(200, json={"promos": {"1.21.1-recommended": "52.1.20", "1.21.1-latest": "52.1.21"}})
     if url.host == "maven.minecraftforge.net":
+        if path.endswith("maven-metadata.xml"):
+            versions = ("1.21.4-54.0.1", "1.21.1-52.1.21", "1.21.1-52.1.20", "1.21.1-52.0.3")
+            return httpx.Response(200, text="".join(f"<version>{v}</version>" for v in versions))
         if path.endswith(".sha1"):
             return httpx.Response(200, text=sha1(FORGE_INSTALLER))
         return httpx.Response(200, content=FORGE_INSTALLER)
@@ -255,3 +258,34 @@ def test_neoforge_version_prefix():
 def test_version_key_orders_builds():
     assert server_sw.version_key("1.21.1-160") > server_sw.version_key("1.21.1-133")
     assert server_sw.version_key("52.1.21") > server_sw.version_key("52.1.20")
+
+
+async def test_server_builds_and_switch_to_older_build(tmp_path):
+    fern = await make(tmp_path, "paper")
+    builds = await fern.server_builds()
+    assert [(b.version, b.release_type) for b in builds] == [
+        ("1.21.1 #140", "beta"), ("1.21.1 #133", "release"), ("1.21.1 #120", "release")
+    ]
+    await fern.install_server(await fern.latest_server())
+    older = await fern.server_build("1.21.1-120")
+    installed = await fern.install_server(older)
+    assert installed.version == "1.21.1 #120"
+    assert sorted(p.name for p in tmp_path.glob("*.jar")) == ["paper-1.21.1-120.jar"]
+    assert (await fern.server_update()).version == "1.21.1 #133"  # the newer build is still offered
+    with pytest.raises(FernError, match="ありません"):
+        await fern.server_build("1.21.1-999")
+    await fern.close()
+
+
+async def test_forge_builds_come_from_maven_and_get_their_hash(tmp_path):
+    fern = await make(tmp_path, "forge")
+    builds = await fern.server_builds()
+    # newer than the recommended 52.1.20 counts as beta, like `latest`
+    assert [(b.version, b.release_type) for b in builds] == [
+        ("52.1.21", "beta"), ("52.1.20", "release"), ("52.0.3", "release")
+    ]
+    assert not builds[2].hashes
+    ready = await fern.server_build(builds[2])
+    assert ready.hashes == {"sha1": sha1(FORGE_INSTALLER)}
+    assert ready.url.endswith("/1.21.1-52.0.3/forge-1.21.1-52.0.3-installer.jar")
+    await fern.close()
