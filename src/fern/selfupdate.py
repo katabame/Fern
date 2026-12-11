@@ -20,11 +20,12 @@ import httpx
 from fern import __version__
 from fern.config import cache_dir
 from fern.sources import SourceError
+from fern.i18n import tr
 
 REPO = "katabame/Fern"
 LATEST_API = f"https://api.github.com/repos/{REPO}/releases/latest"
 CHECK_INTERVAL = 24 * 60 * 60  # GitHub allows 60 unauthenticated API calls an hour
-SOURCE_HINT = "ソースから入れている場合は、リポジトリで `git pull` してから `uv tool install --reinstall .` を実行してください"
+SOURCE_HINT = tr('ソースから入れている場合は、リポジトリで `git pull` してから `uv tool install --reinstall .` を実行してください')
 
 
 @dataclass
@@ -70,11 +71,11 @@ async def latest_release(client: httpx.AsyncClient) -> Release | None:
     try:
         r = await client.get(LATEST_API, headers={"Accept": "application/vnd.github+json"})
     except httpx.HTTPError as e:
-        raise SourceError(f"GitHub への接続に失敗しました: {e}") from e
+        raise SourceError(tr('GitHub への接続に失敗しました: {e}', e=e)) from e
     if r.status_code == 404:
         return None
     if r.status_code >= 400:
-        raise SourceError(f"GitHub API エラー {r.status_code}")
+        raise SourceError(tr('GitHub API エラー {status_code}', status_code=r.status_code))
     data = r.json()
     rel = Release(version=data["tag_name"].lstrip("v"), page=data.get("html_url", ""))
     wanted = asset_name()
@@ -130,28 +131,28 @@ def cleanup(exe: Path | None = None) -> None:
 async def install(client: httpx.AsyncClient, release: Release, exe: Path | None = None) -> Path:
     """Replace the running binary with ``release``. Returns the path that was updated."""
     if not release.url or not release.asset:
-        raise SourceError(f"この環境 ({platform.system()} {platform.machine()}) 向けのバイナリが {release.version} にありません")
+        raise SourceError(tr('この環境 ({system} {machine}) 向けのバイナリが {version} にありません', system=platform.system(), machine=platform.machine(), version=release.version))
     if not release.sha256:
-        raise SourceError("リリースにハッシュがないため検証できません。手動で更新してください: " + release.page)
+        raise SourceError(tr('リリースにハッシュがないため検証できません。手動で更新してください: ') + release.page)
     exe = exe or executable()
     tmp = exe.with_name(f".{exe.name}.update")  # same folder, so the final rename is atomic
     h = hashlib.sha256()
     try:
         async with client.stream("GET", release.url) as r:
             if r.status_code >= 400:
-                raise SourceError(f"ダウンロード失敗 (HTTP {r.status_code})")
+                raise SourceError(tr('ダウンロード失敗 (HTTP {status_code})', status_code=r.status_code))
             with tmp.open("wb") as out:
                 async for chunk in r.aiter_bytes(1 << 16):
                     out.write(chunk)
                     h.update(chunk)
     except PermissionError:
-        raise SourceError(f"{exe.parent} に書き込めません。権限のある場所に置くか、手動で更新してください") from None
+        raise SourceError(tr('{parent} に書き込めません。権限のある場所に置くか、手動で更新してください', parent=exe.parent)) from None
     except httpx.HTTPError as e:
         tmp.unlink(missing_ok=True)
-        raise SourceError(f"ダウンロード失敗: {e}") from e
+        raise SourceError(tr('ダウンロード失敗: {e}', e=e)) from e
     if h.hexdigest() != release.sha256.lower():
         tmp.unlink(missing_ok=True)
-        raise SourceError("ハッシュが一致しません。更新を中止しました")
+        raise SourceError(tr('ハッシュが一致しません。更新を中止しました'))
     try:
         tmp.chmod(exe.stat().st_mode | 0o111)
         if os.name == "nt":
@@ -168,5 +169,5 @@ async def install(client: httpx.AsyncClient, release: Release, exe: Path | None 
             os.replace(tmp, exe)  # the running process keeps the old inode
     except OSError as e:
         tmp.unlink(missing_ok=True)
-        raise SourceError(f"{exe} を置き換えられませんでした: {e}") from e
+        raise SourceError(tr('{exe} を置き換えられませんでした: {e}', exe=exe, e=e)) from e
     return exe

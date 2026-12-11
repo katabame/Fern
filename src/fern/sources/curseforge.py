@@ -8,6 +8,7 @@ import httpx
 
 from fern.models import CURSEFORGE, Dependency, ModFile, Project
 from fern.sources import SourceError, compatible_loaders
+from fern.i18n import tr
 
 API = "https://api.curseforge.com/v1"
 GAME_ID = 432  # Minecraft
@@ -32,17 +33,17 @@ class CurseForge:
 
     async def _request(self, method: str, path: str, **kw: Any) -> Any:
         if not self.api_key:
-            raise SourceError("CurseForge API キーが未設定です (`fern config curseforge-key <KEY>`)")
+            raise SourceError(tr('CurseForge API キーが未設定です (`fern config curseforge-key <KEY>`)'))
         try:
             r = await self.client.request(method, API + path, headers={"x-api-key": self.api_key}, **kw)
         except httpx.HTTPError as e:
-            raise SourceError(f"CurseForge への接続に失敗しました: {e}") from e
+            raise SourceError(tr('CurseForge への接続に失敗しました: {e}', e=e)) from e
         if r.status_code == 404:
             return None
         if r.status_code == 403:
-            raise SourceError("CurseForge API キーが無効です")
+            raise SourceError(tr('CurseForge API キーが無効です'))
         if r.status_code >= 400:
-            raise SourceError(f"CurseForge API エラー {r.status_code}: {r.text[:200]}")
+            raise SourceError(tr('CurseForge API エラー {status_code}: {text}', status_code=r.status_code, text=r.text[:200]))
         return r.json().get("data")
 
     # --- projects -------------------------------------------------------

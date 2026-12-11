@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from fern.i18n import tr
 
 MODRINTH = "modrinth"
 CURSEFORGE = "curseforge"
@@ -20,20 +21,21 @@ def is_plugin_loader(loader: str) -> bool:
 
 def content_label(loader: str) -> str:
     """What the environment holds: "Mod" or "プラグイン"."""
-    return "プラグイン" if is_plugin_loader(loader) else "Mod"
+    return tr('プラグイン') if is_plugin_loader(loader) else "Mod"
 
 
 # Which side of the game a mod environment is for. Unset means no filtering.
 SIDES = ("client", "server")
-SIDE_LABEL = {"client": "クライアント", "server": "サーバー"}
+SIDE_LABEL = {"client": tr('クライアント'), "server": tr('サーバー')}
+SIDE_FOR = {"client": tr('クライアント用'), "server": tr('サーバー用'), None: tr('指定なし (クライアント / サーバー両用)')}
 
 
 def side_conflict(project: "Project", side: str | None) -> str | None:
     """Why the project can't be used on ``side`` (None when it can, or when unknown)."""
     if side == "server" and project.server_side == "unsupported":
-        return "クライアント専用"
+        return tr('クライアント専用')
     if side == "client" and project.client_side == "unsupported":
-        return "サーバー専用"
+        return tr('サーバー専用')
     return None
 
 

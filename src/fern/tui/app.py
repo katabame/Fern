@@ -25,12 +25,13 @@ from fern import selfupdate
 from fern import server as server_sw
 from fern.manifest import InstalledMod, Manifest, ManifestError, ServerInstall, find_manifest
 from fern.models import (
-    CURSEFORGE, HANGAR, MODRINTH, SIDE_LABEL, SOURCE_SHORT, Project, human_count, human_size, is_plugin_loader,
+    CURSEFORGE, HANGAR, MODRINTH, SIDE_FOR, SIDE_LABEL, SOURCE_SHORT, Project, human_count, human_size, is_plugin_loader,
 )
 from fern.sources import SourceError, make_client
 from fern.sources.modrinth import Modrinth
 from fern.tui.i18n import THEME_PLACEHOLDER, JaCommandPalette, localize_bindings
 from fern.tui.screens import ChoiceScreen, ConfirmScreen, HelpScreen, InitScreen, VersionScreen, plan_renderable
+from fern.i18n import tr
 
 localize_bindings()
 
@@ -40,26 +41,27 @@ SRC_STYLE = {MODRINTH: "bold green", CURSEFORGE: "bold #f16436", HANGAR: "bold #
 
 COMMANDS: list[tuple[str, str, bool]] = [
     # name, description, takes arguments
-    ("search", "Mod を検索", True),
-    ("add", "追加 (slug / 名前 / URL / mr:x / cf:x / hg:x)", True),
-    ("remove", "Mod を削除", True),
-    ("update", "Mod を更新 (引数なしで全て)", False),
-    ("check", "更新を確認", False),
-    ("pin", "バージョンを固定", True),
-    ("unpin", "固定を解除", True),
-    ("toggle", "有効 / 無効を切り替え", True),
-    ("migrate", "Minecraft バージョン / ローダーを切り替え (<version> [loader])", True),
-    ("scan", "mods / plugins フォルダの未登録 jar を取り込む", False),
-    ("sync", "不足している jar をダウンロード", False),
-    ("cf-key", "CurseForge API キーを設定", True),
-    ("prerelease", "beta / alpha を許可 (on|off)", True),
-    ("side", "Mod 環境の用途を切り替え (client|server|none)", True),
-    ("server", "サーバー本体の状態 / 導入 / 更新 (install|update)", True),
-    ("self-update", "Fern 本体を最新版に更新", False),
-    ("versions", "バージョン一覧から選んで切り替え (server でサーバー本体)", True),
-    ("clear", "アクティビティをクリア", False),
-    ("help", "ヘルプ", False),
-    ("quit", "終了", False),
+    ("search", tr('Mod を検索'), True),
+    ("add", tr('追加 (slug / 名前 / URL / mr:x / cf:x / hg:x)'), True),
+    ("remove", tr('Mod を削除'), True),
+    ("update", tr('Mod を更新 (引数なしで全て)'), False),
+    ("check", tr('更新を確認'), False),
+    ("pin", tr('バージョンを固定'), True),
+    ("unpin", tr('固定を解除'), True),
+    ("toggle", tr('有効 / 無効を切り替え'), True),
+    ("migrate", tr('Minecraft バージョン / ローダーを切り替え (<version> [loader])'), True),
+    ("scan", tr('mods / plugins フォルダの未登録 jar を取り込む'), False),
+    ("sync", tr('不足している jar をダウンロード'), False),
+    ("cf-key", tr('CurseForge API キーを設定'), True),
+    ("prerelease", tr('beta / alpha を許可 (on|off)'), True),
+    ("language", tr('表示言語を切り替え (ja|en|auto、再起動後に反映)'), True),
+    ("side", tr('Mod 環境の用途を切り替え (client|server|none)'), True),
+    ("server", tr('サーバー本体の状態 / 導入 / 更新 (install|update)'), True),
+    ("self-update", tr('Fern 本体を最新版に更新'), False),
+    ("versions", tr('バージョン一覧から選んで切り替え (server でサーバー本体)'), True),
+    ("clear", tr('アクティビティをクリア'), False),
+    ("help", tr('ヘルプ'), False),
+    ("quit", tr('終了'), False),
 ]
 
 
@@ -119,24 +121,24 @@ class FernApp(App):
     CSS_PATH = "app.tcss"
     TITLE = "fern"
     BINDINGS = [
-        Binding("q", "quit", "終了"),
-        Binding("ctrl+c", "quit", "終了", show=False, priority=True),
-        Binding("ctrl+p", "command_palette", "コマンドパレット", show=False, priority=True,
-                tooltip="コマンドパレットを開く"),
-        Binding("question_mark", "help", "ヘルプ"),
-        Binding("slash,i", "focus_prompt", "入力", show=False),
-        Binding("escape", "escape", "戻る", show=False),
-        Binding("1", "show('installed')", "インストール済", show=False),
-        Binding("2", "show('results')", "検索結果", show=False),
-        Binding("a", "add_selected", "追加", show=False),
-        Binding("d,delete", "remove_selected", "削除", show=False),
-        Binding("u", "update_selected", "更新", show=False),
-        Binding("U", "update_all", "全て更新", show=False),
-        Binding("c", "check_updates", "更新確認", show=False),
-        Binding("p", "pin_selected", "固定", show=False),
-        Binding("space", "toggle_selected", "有効/無効", show=False),
-        Binding("v", "versions_selected", "バージョン選択", show=False),
-        Binding("o", "open_selected", "開く", show=False),
+        Binding("q", "quit", tr('終了')),
+        Binding("ctrl+c", "quit", tr('終了'), show=False, priority=True),
+        Binding("ctrl+p", "command_palette", tr('コマンドパレット'), show=False, priority=True,
+                tooltip=tr('コマンドパレットを開く')),
+        Binding("question_mark", "help", tr('ヘルプ')),
+        Binding("slash,i", "focus_prompt", tr('入力'), show=False),
+        Binding("escape", "escape", tr('戻る'), show=False),
+        Binding("1", "show('installed')", tr('インストール済'), show=False),
+        Binding("2", "show('results')", tr('検索結果'), show=False),
+        Binding("a", "add_selected", tr('追加'), show=False),
+        Binding("d,delete", "remove_selected", tr('削除'), show=False),
+        Binding("u", "update_selected", tr('更新'), show=False),
+        Binding("U", "update_all", tr('全て更新'), show=False),
+        Binding("c", "check_updates", tr('更新確認'), show=False),
+        Binding("p", "pin_selected", tr('固定'), show=False),
+        Binding("space", "toggle_selected", tr('有効/無効'), show=False),
+        Binding("v", "versions_selected", tr('バージョン選択'), show=False),
+        Binding("o", "open_selected", tr('開く'), show=False),
     ]
 
     def __init__(self, root: Path) -> None:
@@ -156,18 +158,18 @@ class FernApp(App):
     # --------------------------------------------------------- command palette
 
     def get_system_commands(self, screen: Screen):
-        yield SystemCommand("テーマ", "配色テーマを変更", self.action_change_theme)
-        yield SystemCommand("終了", "アプリケーションを終了", self.action_quit)
+        yield SystemCommand(tr('テーマ'), tr('配色テーマを変更'), self.action_change_theme)
+        yield SystemCommand(tr('終了'), tr('アプリケーションを終了'), self.action_quit)
         if screen.query("HelpPanel"):
-            yield SystemCommand("キー", "キーとウィジェットのヘルプパネルを閉じる", self.action_hide_help_panel)
+            yield SystemCommand(tr('キー'), tr('キーとウィジェットのヘルプパネルを閉じる'), self.action_hide_help_panel)
         else:
-            yield SystemCommand("キー", "フォーカス中のウィジェットのヘルプと使えるキーの一覧を表示",
+            yield SystemCommand(tr('キー'), tr('フォーカス中のウィジェットのヘルプと使えるキーの一覧を表示'),
                                 self.action_show_help_panel)
         if screen.maximized is not None:
-            yield SystemCommand("元に戻す", "最大化したウィジェットを元のサイズに戻す", screen.action_minimize)
+            yield SystemCommand(tr('元に戻す'), tr('最大化したウィジェットを元のサイズに戻す'), screen.action_minimize)
         elif screen.focused is not None and screen.focused.allow_maximize:
-            yield SystemCommand("最大化", "フォーカス中のウィジェットを最大化", screen.action_maximize)
-        yield SystemCommand("スクリーンショット", "現在の画面を SVG で保存",
+            yield SystemCommand(tr('最大化'), tr('フォーカス中のウィジェットを最大化'), screen.action_maximize)
+        yield SystemCommand(tr('スクリーンショット'), tr('現在の画面を SVG で保存'),
                             lambda: self.set_timer(0.1, self._save_screenshot))
 
     def action_command_palette(self) -> None:
@@ -182,10 +184,10 @@ class FernApp(App):
         try:
             name = self.save_screenshot(path=str(downloads if downloads.is_dir() else Path.cwd()))
         except OSError as e:
-            self.notify(f"スクリーンショットを保存できませんでした: {e}", title="スクリーンショット",
+            self.notify(tr('スクリーンショットを保存できませんでした: {e}', e=e), title=tr('スクリーンショット'),
                         severity="error")
         else:
-            self.notify(f"保存しました: {name}", title="スクリーンショット")
+            self.notify(tr('保存しました: {name}', name=name), title=tr('スクリーンショット'))
 
     # ------------------------------------------------------------------ layout
 
@@ -201,19 +203,19 @@ class FernApp(App):
         yield OptionList(id="suggest")
         with Horizontal(id="prompt-box", classes="panel"):
             yield Static("❯", id="prompt-mark")
-            yield PromptInput(id="prompt", placeholder="Mod を検索…  / でコマンド  ? でヘルプ")
+            yield PromptInput(id="prompt", placeholder=tr('Mod を検索…  / でコマンド  ? でヘルプ'))
         yield Static(id="hints")
 
     def on_mount(self) -> None:
         installed = self.query_one("#installed", DataTable)
         installed.border_title = "¹ installed"
-        for label, key, width in (("", "state", 1), ("Mod", "name", None), ("バージョン", "version", None),
+        for label, key, width in (("", "state", 1), ("Mod", "name", None), (tr('バージョン'), "version", None),
                                   ("src", "src", 3), ("", "flags", 11)):
             installed.add_column(label, key=key, width=width)
         results = self.query_one("#results", DataTable)
         results.border_title = "² search"
         for label, key, width in (("src", "src", 3), ("Mod", "name", 28), ("DL", "dl", 7), ("", "state", 2),
-                                  ("概要", "summary", None)):
+                                  (tr('概要'), "summary", None)):
             results.add_column(label, key=key, width=width)
         self.query_one("#details").border_title = "³ details"
         self.query_one("#log").border_title = "⁴ activity"
@@ -238,7 +240,7 @@ class FernApp(App):
                 self.exit()
                 return
             manifest = init_environment(self.root, **answer)
-            self.log_line(f"[green]✓[/] {manifest.path} を作成しました")
+            self.log_line(tr('[green]✓[/] {path} を作成しました', path=manifest.path))
         else:
             try:
                 manifest = Manifest.load(path)
@@ -250,17 +252,17 @@ class FernApp(App):
             for table in ("#installed", "#results"):
                 self.query_one(table, DataTable).columns["name"].label = Text(self.fern.label)
                 self.query_one(table, DataTable).refresh()
-            extra = " → Hangar" if self.fern.use_hangar else " のみ"
-            self.log_line(f"[dim]{manifest.loader} サーバーのプラグイン環境です (Modrinth{extra})[/]")
+            extra = " → Hangar" if self.fern.use_hangar else tr(' のみ')
+            self.log_line(tr('[dim]{loader} サーバーのプラグイン環境です (Modrinth{extra})[/]', loader=manifest.loader, extra=extra))
         elif not self.fern.cf.available:
-            self.log_line("[dim]CurseForge API キー未設定のため Modrinth のみ使用します (/cf-key で設定)[/]")
+            self.log_line(tr('[dim]CurseForge API キー未設定のため Modrinth のみ使用します (/cf-key で設定)[/]'))
         self.refresh_installed()
         self.query_one("#prompt", Input).focus()
         self.check_self_update()
         if manifest.mods or manifest.server:
             self.check_updates(quiet=True)
         elif manifest.mods_path.exists() and any(manifest.mods_path.glob("*.jar")):
-            self.log_line(f"{manifest.mods_dir} フォルダに未登録の jar があります。[b]/scan[/] で取り込めます")
+            self.log_line(tr('{mods_dir} フォルダに未登録の jar があります。[b]/scan[/] で取り込めます', mods_dir=manifest.mods_dir))
 
     async def on_unmount(self) -> None:
         if self.fern:
@@ -323,7 +325,7 @@ class FernApp(App):
                 flags.append(server.release_type, "magenta")
             table.add_row(
                 Text("↑", "bold yellow") if newer else Text("◆", "#7aa2f7"),
-                Text(f"{server.software.capitalize()} (サーバー本体)", "bold #7aa2f7"),
+                Text(tr('{capitalize} (サーバー本体)', capitalize=server.software.capitalize()), "bold #7aa2f7"),
                 ver, Text("—", "dim"), flags, key=SERVER_KEY,
             )
         for m in sorted(self.fern.manifest.mods, key=lambda m: m.name.lower()):
@@ -372,7 +374,7 @@ class FernApp(App):
                 key=f"{p.source}:{p.id}",
             )
         table.border_title = f"² search: {self.last_query}"
-        table.border_subtitle = f"{len(self.results)} 件 · Enter で追加"
+        table.border_subtitle = tr('{n} 件 · Enter で追加', n=len(self.results))
 
     def _update_hints(self) -> None:
         def k(key: str, label: str) -> Text:
@@ -381,12 +383,12 @@ class FernApp(App):
         focused = self.focused
         view = self.query_one("#left", ContentSwitcher).current
         if isinstance(focused, Input):
-            parts = [k("Enter", "検索/実行"), k("/", "コマンド"), k("Tab", "補完"), k("↑↓", "履歴"), k("Esc", "一覧へ")]
+            parts = [k("Enter", tr('検索/実行')), k("/", tr('コマンド')), k("Tab", tr('補完')), k("↑↓", tr('履歴')), k("Esc", tr('一覧へ'))]
         elif view == "results":
-            parts = [k("Enter", "追加"), k("o", "開く"), k("1", "インストール済"), k("i", "入力"), k("?", "ヘルプ"), k("q", "終了")]
+            parts = [k("Enter", tr('追加')), k("o", tr('開く')), k("1", tr('インストール済')), k("i", tr('入力')), k("?", tr('ヘルプ')), k("q", tr('終了'))]
         else:
-            parts = [k("u", "更新"), k("U", "全更新"), k("c", "確認"), k("v", "版を選ぶ"), k("d", "削除"), k("p", "固定"),
-                     k("Space", "有効/無効"), k("o", "開く"), k("i", "入力"), k("?", "ヘルプ"), k("q", "終了")]
+            parts = [k("u", tr('更新')), k("U", tr('全更新')), k("c", tr('確認')), k("v", tr('版を選ぶ')), k("d", tr('削除')), k("p", tr('固定')),
+                     k("Space", tr('有効/無効')), k("o", tr('開く')), k("i", tr('入力')), k("?", tr('ヘルプ')), k("q", tr('終了'))]
         self.query_one("#hints", Static).update(Text.assemble(*parts))
 
     def on_descendant_focus(self) -> None:
@@ -412,23 +414,23 @@ class FernApp(App):
             return
         t = Text()
         t.append(f"{s.software.capitalize()}\n", "bold #c0caf5")
-        t.append(" サーバー本体 ", "reverse bold #7aa2f7").append("\n\n")
+        t.append(tr(' サーバー本体 '), "reverse bold #7aa2f7").append("\n\n")
 
         def row(label: str, value: str | Text, style: str = "") -> None:
             t.append(label + " " * max(1, 11 - cell_len(label)), "dim")
             t.append(value if isinstance(value, Text) else Text(value, style)).append("\n")
 
-        row("バージョン", s.version, "cyan")
+        row(tr('バージョン'), s.version, "cyan")
         if self.server_newer:
-            row("最新", Text(self.server_newer.version, "yellow").append("  (u で更新)", "dim"))
+            row(tr('最新'), Text(self.server_newer.version, "yellow").append(tr('  (u で更新)'), "dim"))
         if s.release_type != "release":
-            row("種別", s.release_type, "magenta")
-        row("起動", s.launch or "-", "bold")
-        row("ファイル", ", ".join(s.files) or s.filename)
-        row("方式", "インストーラー (Java で実行)" if s.installer else "jar をダウンロード")
+            row(tr('種別'), s.release_type, "magenta")
+        row(tr('起動'), s.launch or "-", "bold")
+        row(tr('ファイル'), ", ".join(s.files) or s.filename)
+        row(tr('方式'), tr('インストーラー (Java で実行)') if s.installer else tr('jar をダウンロード'))
         if home := server_sw.HOMEPAGES.get(s.software):
             row("URL", Text(home, "underline #7aa2f7"))
-        t.append("\nu 更新 · v ビルドを選ぶ · d 管理対象から外す · o サイトを開く", "dim")
+        t.append(tr('\nu 更新 · v ビルドを選ぶ · d 管理対象から外す · o サイトを開く'), "dim")
         self.query_one("#details-body", Static).update(t)
 
     def selected_mod(self) -> InstalledMod | None:
@@ -471,8 +473,8 @@ class FernApp(App):
                 self.load_project_details(m.source, m.project_id, m.project_id)
             else:
                 self.query_one("#details-body", Static).update(
-                    Text.assemble(("Mod はまだありません\n\n", "bold"),
-                                  ("下のプロンプトに名前を入力して検索し、Enter で追加できます。", "dim"))
+                    Text.assemble((tr('Mod はまだありません\n\n'), "bold"),
+                                  (tr('下のプロンプトに名前を入力して検索し、Enter で追加できます。'), "dim"))
                 )
 
     @work(exclusive=True, group="details")
@@ -511,27 +513,27 @@ class FernApp(App):
             t.append("\n")
 
         if m:
-            row("バージョン", m.version, "cyan")
+            row(tr('バージョン'), m.version, "cyan")
             if upd := self.updates.get(m.project_id):
-                row("更新", Text.assemble(("→ ", "dim"), (upd.file.version, "bold yellow"), ("  u で更新", "dim")))
-            row("ファイル", m.filename)
-            state = ", ".join(s for s, on in (("固定", m.pinned), ("依存として追加", m.dependency), ("無効", m.disabled)) if on)
+                row(tr('更新'), Text.assemble(("→ ", "dim"), (upd.file.version, "bold yellow"), (tr('  u で更新'), "dim")))
+            row(tr('ファイル'), m.filename)
+            state = ", ".join(s for s, on in ((tr('固定'), m.pinned), (tr('依存として追加'), m.dependency), (tr('無効'), m.disabled)) if on)
             if state:
-                row("状態", state, "yellow")
+                row(tr('状態'), state, "yellow")
             if self.fern:
                 deps = [d.name for pid in m.depends_on if (d := self.fern.manifest.by_project(pid))]
                 users = [u.name for u in self.fern.dependents(m)]
                 if deps:
-                    row("依存", ", ".join(deps))
+                    row(tr('依存'), ", ".join(deps))
                 if users:
-                    row("必要とする", ", ".join(users))
+                    row(tr('必要とする'), ", ".join(users))
         elif p and self.fern and (inst := self.fern._installed_match(p)):
-            row("状態", f"インストール済み ({inst.version})", "green")
+            row(tr('状態'), tr('インストール済み ({version})', version=inst.version), "green")
         if p:
             if p.client_side or p.server_side:
-                row("環境", f"client: {p.client_side or '?'} / server: {p.server_side or '?'}")
+                row(tr('環境'), f"client: {p.client_side or '?'} / server: {p.server_side or '?'}")
             if p.categories:
-                row("カテゴリ", ", ".join(p.categories[:6]))
+                row(tr('カテゴリ'), ", ".join(p.categories[:6]))
             row("slug", p.slug, "dim")
             row("URL", p.url, "underline #7aa2f7")
         self.query_one("#details-body", Static).update(t)
@@ -605,28 +607,28 @@ class FernApp(App):
                 if args:
                     self.do_install(list(args))
                 else:
-                    self.log_line("[yellow]使い方:[/] /add <slug|名前|URL> …")
+                    self.log_line(tr('[yellow]使い方:[/] /add <slug|名前|URL> …'))
             case "remove" | "rm":
                 for a in args:
                     if m := self.fern.manifest.find(a):
                         self.confirm_remove(m)
                     else:
-                        self.log_line(f"[yellow]![/] '{a}' はインストールされていません")
+                        self.log_line(tr("[yellow]![/] '{a}' はインストールされていません", a=a))
             case "update" | "up":
                 self.do_update(args or None)
             case "check":
                 self.check_updates()
             case "pin" | "unpin":
                 for a in args:
-                    self._safe(lambda a=a: self.fern.set_pinned(a, cmd == "pin"), f"{'📌 固定' if cmd == 'pin' else '固定解除'}: {a}")
+                    self._safe(lambda a=a: self.fern.set_pinned(a, cmd == "pin"), tr('{x}: {a}', x=tr('📌 固定') if cmd == 'pin' else tr('固定解除'), a=a))
                 self.refresh_installed()
             case "toggle":
                 for a in args:
-                    self._safe(lambda a=a: self.fern.toggle(a), f"切り替え: {a}")
+                    self._safe(lambda a=a: self.fern.toggle(a), tr('切り替え: {a}', a=a))
                 self.refresh_installed()
             case "migrate" | "minecraft" | "mc":
                 if not args or len(args) > 2:
-                    self.log_line("[yellow]使い方:[/] /migrate <Minecraft バージョン> [ローダー]")
+                    self.log_line(tr('[yellow]使い方:[/] /migrate <Minecraft バージョン> [ローダー]'))
                 else:
                     self.do_migrate(args[0], args[1].lower() if len(args) > 1 else None)
             case "scan":
@@ -638,13 +640,23 @@ class FernApp(App):
                 cfg.curseforge_api_key = rest.strip() or None
                 path = cfg.save()
                 self.fern.cf.api_key = cfg.curseforge_api_key
-                self.log_line(f"[green]✓[/] CurseForge API キーを{'保存' if cfg.curseforge_api_key else '削除'}しました [dim]({path})[/]")
+                done = tr('CurseForge API キーを保存しました') if cfg.curseforge_api_key else tr('CurseForge API キーを削除しました')
+                self.log_line(f"[green]✓[/] {done} [dim]({path})[/]")
                 self._render_topbar()
             case "prerelease":
                 cfg = self.fern.config
                 cfg.allow_prerelease = (args[0].lower() if args else "") in ("on", "true", "1", "yes")
                 cfg.save()
                 self.log_line(f"prerelease = {'on' if cfg.allow_prerelease else 'off'}")
+            case "language" | "lang":
+                value = args[0].lower() if args else ""
+                if value not in ("ja", "en", "auto"):
+                    self.log_line(tr('[yellow]使い方:[/] /language ja|en|auto'))
+                else:
+                    cfg = self.fern.config
+                    cfg.language = None if value == "auto" else value
+                    cfg.save()
+                    self.log_line(tr('[green]✓[/] language = {value}  [dim](次回の起動から反映されます)[/]', value=value))
             case "side":
                 self.do_side(args[0].lower() if args else None)
             case "server":
@@ -652,11 +664,11 @@ class FernApp(App):
                 if action in ("status", "install", "update"):
                     self.do_server(action)
                 else:
-                    self.log_line("[yellow]使い方:[/] /server \\[install|update]  [dim](削除は CLI: fern server remove)[/]")
+                    self.log_line(tr('[yellow]使い方:[/] /server \\[install|update]  [dim](削除は CLI: fern server remove)[/]'))
             case "versions":
                 name = rest.strip()
                 if not name:
-                    self.log_line("[yellow]使い方:[/] /versions <mod> または /versions server")
+                    self.log_line(tr('[yellow]使い方:[/] /versions <mod> または /versions server'))
                 elif name.lower() == "server" and not self.fern.manifest.find(name):
                     self.choose_version(SERVER_KEY)
                 else:
@@ -670,7 +682,7 @@ class FernApp(App):
             case "quit" | "q" | "exit":
                 self.exit()
             case _:
-                self.log_line(f"[yellow]不明なコマンド:[/] /{cmd}  [dim](/help で一覧)[/]")
+                self.log_line(tr('[yellow]不明なコマンド:[/] /{cmd}  [dim](/help で一覧)[/]', cmd=cmd))
 
     def _safe(self, fn, ok: str) -> None:
         try:
@@ -685,7 +697,7 @@ class FernApp(App):
     async def do_search(self, query: str) -> None:
         if not self.fern or not query.strip():
             return
-        token = self._busy_start(f"検索中: {query}")
+        token = self._busy_start(tr('検索中: {query}', query=query))
         try:
             self.results, warnings = await self.fern.search(query)
             self.last_query = query
@@ -695,7 +707,7 @@ class FernApp(App):
             self._busy_end(token)
         self.refresh_results()
         self.action_show("results")
-        self.log_line(f"検索 [b]{query}[/] → {len(self.results)} 件")
+        self.log_line(tr('検索 [b]{query}[/] → {n} 件', query=query, n=len(self.results)))
         if self.results:
             self.query_one("#results", DataTable).focus()
 
@@ -705,7 +717,7 @@ class FernApp(App):
             return
         async with self.op_lock:
             names = ", ".join(r.name if isinstance(r, Project) else r for r in refs)
-            token = self._busy_start(f"依存関係を解決中: {names}")
+            token = self._busy_start(tr('依存関係を解決中: {names}', names=names))
             try:
                 plan = await self.fern.plan_install(refs)
             except (SourceError, FernError) as e:
@@ -722,15 +734,15 @@ class FernApp(App):
             for p in plan.problems:
                 self.log_line(f"[yellow]![/] {p}")
             if not plan.problems:
-                self.log_line("[dim]変更はありません[/]")
+                self.log_line(tr('[dim]変更はありません[/]'))
             return
         size = human_size(sum(c.file.size for c in plan.downloadable))
         if confirm and not await self.push_screen_wait(
-            ConfirmScreen(f"{title} · {len(plan.changes)} 件 · {size}", plan_renderable(plan))
+            ConfirmScreen(tr('{title} · {n} 件 · {size}', title=title, n=len(plan.changes), size=size), plan_renderable(plan))
         ):
-            self.log_line("[dim]キャンセルしました[/]")
+            self.log_line(tr('[dim]キャンセルしました[/]'))
             return
-        token = self._busy_start("ダウンロード中")
+        token = self._busy_start(tr('ダウンロード中'))
         try:
             errors = await self.fern.execute(plan, self._progress)
         finally:
@@ -738,7 +750,7 @@ class FernApp(App):
         for c in plan.downloadable:
             self.updates.pop(c.file.project_id, None)
         for c in plan.manual:
-            self.log_line(f"[yellow]![/] {c.project.name}: 作者が外部ダウンロードを許可していません → {c.project.url}")
+            self.log_line(tr('[yellow]![/] {name}: 作者が外部ダウンロードを許可していません → {url}', name=c.project.name, url=c.project.url))
         for e in errors:
             self.log_line(f"[red]✗[/] {e}")
         for p in plan.problems:
@@ -753,7 +765,7 @@ class FernApp(App):
     async def check_updates(self, quiet: bool = False) -> None:
         if not self.fern:
             return
-        token = self._busy_start("更新を確認中")
+        token = self._busy_start(tr('更新を確認中'))
         try:
             plan = await self.fern.plan_updates()
         except (SourceError, FernError) as e:
@@ -767,14 +779,14 @@ class FernApp(App):
             try:
                 self.server_newer = await self.fern.server_update()
             except (SourceError, FernError) as e:
-                self.log_line(f"[yellow]![/] サーバー本体: {e}")
+                self.log_line(tr('[yellow]![/] サーバー本体: {e}', e=e))
         if self.updates:
-            self.log_line(f"[yellow]↑[/] {len(self.updates)} 件の更新があります  [dim](U ですべて更新)[/]")
+            self.log_line(tr('[yellow]↑[/] {n} 件の更新があります  [dim](U ですべて更新)[/]', n=len(self.updates)))
         if self.server_newer:
             s = self.server_newer
-            self.log_line(f"[yellow]↑[/] サーバー本体の更新があります: [b]{s.software}[/] {s.version}  [dim](一覧で選んで u)[/]")
+            self.log_line(tr('[yellow]↑[/] サーバー本体の更新があります: [b]{software}[/] {version}  [dim](一覧で選んで u)[/]', software=s.software, version=s.version))
         if not self.updates and not self.server_newer and not quiet:
-            self.log_line("[green]✓[/] すべて最新です")
+            self.log_line(tr('[green]✓[/] すべて最新です'))
         for p in plan.problems:
             self.log_line(f"[yellow]![/] {p}")
         self.refresh_installed()
@@ -784,7 +796,7 @@ class FernApp(App):
         if not self.fern:
             return
         async with self.op_lock:
-            token = self._busy_start("更新を確認中")
+            token = self._busy_start(tr('更新を確認中'))
             try:
                 plan = await self.fern.plan_updates(keys)
             except (SourceError, FernError) as e:
@@ -793,7 +805,7 @@ class FernApp(App):
             finally:
                 self._busy_end(token)
             if not plan and not plan.problems:
-                self.log_line("[green]✓[/] すべて最新です")
+                self.log_line(tr('[green]✓[/] すべて最新です'))
                 self.updates.clear()
                 self.refresh_installed()
                 return
@@ -804,8 +816,8 @@ class FernApp(App):
         if not self.fern or not (s := self.fern.manifest.server):
             return
         body = Text.assemble(("- ", "bold red"), (f"{s.software} {s.version}", "bold"), "\n",
-                             (", ".join(s.files), "dim"), ("\n\nファイルは .fern/backups/ に移動します", "dim"))
-        if not await self.push_screen_wait(ConfirmScreen("- server", body, "サーバー本体を管理対象から外しますか?")):
+                             (", ".join(s.files), "dim"), (tr('\n\nファイルは .fern/backups/ に移動します'), "dim"))
+        if not await self.push_screen_wait(ConfirmScreen("- server", body, tr('サーバー本体を管理対象から外しますか?'))):
             return
         async with self.op_lock:
             try:
@@ -814,7 +826,7 @@ class FernApp(App):
                 self.log_line(f"[yellow]![/] {e}")
                 return
         self.server_newer = None
-        self.log_line(f"[red]-[/] サーバー本体 {s.software} {s.version} [dim](元のファイル: {backup})[/]")
+        self.log_line(tr('[red]-[/] サーバー本体 {software} {version} [dim](元のファイル: {backup})[/]', software=s.software, version=s.version, backup=backup))
         self.refresh_installed()
 
     @work(group="ops")
@@ -823,8 +835,8 @@ class FernApp(App):
             return
         body = Text.assemble(("- ", "bold red"), (mod.name, "bold"), f"  {mod.version}\n", (mod.filename, "dim"))
         if users := self.fern.dependents(mod):
-            body.append(f"\n\n! {', '.join(u.name for u in users)} がこの Mod を必要としています", "yellow")
-        if not await self.push_screen_wait(ConfirmScreen("- remove", body, "削除しますか?")):
+            body.append(tr('\n\n! {items} がこの Mod を必要としています', items=', '.join((u.name for u in users))), "yellow")
+        if not await self.push_screen_wait(ConfirmScreen("- remove", body, tr('削除しますか?'))):
             return
         async with self.op_lock:
             res = self.fern.remove([mod.project_id])
@@ -834,10 +846,10 @@ class FernApp(App):
             if res.orphans:
                 names = "\n".join(f"  - {o.name}" for o in res.orphans)
                 if await self.push_screen_wait(
-                    ConfirmScreen("- orphans", Text(f"不要になった依存 Mod があります:\n{names}"), "これらも削除しますか?")
+                    ConfirmScreen("- orphans", Text(tr('不要になった依存 Mod があります:\n{names}', names=names)), tr('これらも削除しますか?'))
                 ):
                     for m in self.fern.remove([o.project_id for o in res.orphans]).removed:
-                        self.log_line(f"[red]-[/] {m.name} [dim](依存)[/]")
+                        self.log_line(tr('[red]-[/] {name} [dim](依存)[/]', name=m.name))
         self.refresh_installed()
         self.refresh_results()
 
@@ -848,11 +860,11 @@ class FernApp(App):
         from fern.models import LOADERS
 
         if loader and loader not in LOADERS:
-            self.log_line(f"[yellow]![/] 不明なローダー: {loader}  [dim]({' / '.join(LOADERS)})[/]")
+            self.log_line(tr('[yellow]![/] 不明なローダー: {loader}  [dim]({items})[/]', loader=loader, items=' / '.join(LOADERS)))
             return
         async with self.op_lock:
             target = f"{minecraft} / {loader or self.fern.loader}"
-            token = self._busy_start(f"{target} への切り替えを計画中")
+            token = self._busy_start(tr('{target} への切り替えを計画中', target=target))
             try:
                 mp = await self.fern.plan_migration(minecraft, loader)
             except (SourceError, FernError) as e:
@@ -864,19 +876,19 @@ class FernApp(App):
                 for p in mp.plan.problems:
                     self.log_line(f"[yellow]![/] {p}")
                 return
-            choices = [("y", "切り替える", "disable")]
+            choices = [("y", tr('切り替える'), "disable")]
             if mp.unavailable:
-                choices = [("y", "切り替える (非対応は無効化)", "disable"),
-                           ("r", "非対応は削除", "remove"),
-                           ("k", "非対応はそのまま", "keep")]
+                choices = [("y", tr('切り替える (非対応は無効化)'), "disable"),
+                           ("r", tr('非対応は削除'), "remove"),
+                           ("k", tr('非対応はそのまま'), "keep")]
             answer = await self.push_screen_wait(
                 ChoiceScreen(f"⇄ migrate · {self.fern.mc} / {self.fern.loader} → {mp.minecraft} / {mp.loader}",
-                             self._migration_renderable(mp), "環境を切り替えますか?", choices)
+                             self._migration_renderable(mp), tr('環境を切り替えますか?'), choices)
             )
             if answer is None:
-                self.log_line("[dim]キャンセルしました[/]")
+                self.log_line(tr('[dim]キャンセルしました[/]'))
                 return
-            token = self._busy_start(f"{target} に切り替え中")
+            token = self._busy_start(tr('{target} に切り替え中', target=target))
             try:
                 res = await self.fern.migrate(mp, answer, self._progress)
             finally:
@@ -884,13 +896,13 @@ class FernApp(App):
         for e in res.errors:
             self.log_line(f"[red]✗[/] {e}")
         if res.rolled_back:
-            self.log_line("[yellow]![/] 失敗したため元の状態に戻しました。環境は切り替わっていません")
+            self.log_line(tr('[yellow]![/] 失敗したため元の状態に戻しました。環境は切り替わっていません'))
         else:
             for m in res.disabled:
-                self.log_line(f"[dim]○ {m.name} を無効化しました[/]")
+                self.log_line(tr('[dim]○ {name} を無効化しました[/]', name=m.name))
             for m in res.removed:
                 self.log_line(f"[red]-[/] {m.name}")
-            self.log_line(f"[green]✓[/] [b]{mp.minecraft} / {mp.loader}[/] に切り替えました [dim](元のファイル: {res.backup})[/]")
+            self.log_line(tr('[green]✓[/] [b]{minecraft} / {loader}[/] に切り替えました [dim](元のファイル: {backup})[/]', minecraft=mp.minecraft, loader=mp.loader, backup=res.backup))
         self.updates.clear()
         self.server_newer = None
         self.results = []
@@ -902,14 +914,14 @@ class FernApp(App):
 
         parts = [plan_renderable(mp.plan)] if (mp.plan.changes or mp.plan.problems) else []
         if mp.server and (current := self.fern.manifest.server if self.fern else None):
-            parts.append(Text.assemble(("\n↑ サーバー本体: ", "bold yellow"), (f"{current.software} {current.version}", "dim"),
+            parts.append(Text.assemble((tr('\n↑ サーバー本体: '), "bold yellow"), (f"{current.software} {current.version}", "dim"),
                                        " → ", (f"{mp.server.software} {mp.server.version}", "bold")))
         if mp.unchanged:
-            parts.append(Text(f"\n= そのまま使える: {', '.join(m.name for m in mp.unchanged)}", "dim"))
+            parts.append(Text(tr('\n= そのまま使える: {items}', items=', '.join((m.name for m in mp.unchanged))), "dim"))
         if mp.unavailable:
-            parts.append(Text(f"\n✗ {mp.minecraft} / {mp.loader} 用のファイルがない Mod:", "bold red"))
+            parts.append(Text(tr('\n✗ {minecraft} / {loader} 用のファイルがない Mod:', minecraft=mp.minecraft, loader=mp.loader), "bold red"))
             parts += [Text.assemble(("  - ", "red"), m.name, (f"  {m.version}", "dim")) for m in mp.unavailable]
-        parts.append(Text("\n置き換えるファイルと fern.toml は .fern/backups/ に保存され、失敗時は自動で元に戻します", "dim"))
+        parts.append(Text(tr('\n置き換えるファイルと fern.toml は .fern/backups/ に保存され、失敗時は自動で元に戻します'), "dim"))
         return Group(*parts)
 
     @work(group="ops")
@@ -917,7 +929,7 @@ class FernApp(App):
         if not self.fern:
             return
         async with self.op_lock:
-            token = self._busy_start("スキャン中")
+            token = self._busy_start(tr('スキャン中'))
             try:
                 res = await self.fern.scan(lambda m: self.log_line(f"[dim]{m}[/]"))
             finally:
@@ -925,12 +937,12 @@ class FernApp(App):
         for m in res.added:
             self.log_line(f"[green]+[/] {m.name} {m.version} [dim]({SOURCE_SHORT[m.source]})[/]")
         for u in res.unknown:
-            self.log_line(f"[yellow]?[/] {u} [dim]— どのソースでも識別できませんでした[/]")
+            self.log_line(tr('[yellow]?[/] {u} [dim]— どのソースでも識別できませんでした[/]', u=u))
         for m in res.missing:
-            self.log_line(f"[red]![/] {m.filename} が見つかりません [dim](/sync で再取得)[/]")
+            self.log_line(tr('[red]![/] {filename} が見つかりません [dim](/sync で再取得)[/]', filename=m.filename))
         self._report_side_conflicts(res.wrong_side)
         if not (res.added or res.unknown or res.missing):
-            self.log_line("[green]✓[/] フォルダとマニフェストは一致しています")
+            self.log_line(tr('[green]✓[/] フォルダとマニフェストは一致しています'))
         self.refresh_installed()
         if res.added:
             self.check_updates(quiet=True)
@@ -938,19 +950,19 @@ class FernApp(App):
     def _report_side_conflicts(self, conflicts) -> None:
         if conflicts and self.fern and self.fern.side:
             for m, why in conflicts:
-                self.log_line(f"[yellow]![/] {m.name} は{why}です [dim]({SIDE_LABEL[self.fern.side]}環境では不要 · /remove {m.slug})[/]")
+                self.log_line(tr('[yellow]![/] {name} は{why}です [dim]({SIDE_LABEL}環境では不要 · /remove {slug})[/]', name=m.name, why=why, SIDE_LABEL=SIDE_LABEL[self.fern.side], slug=m.slug))
 
     @work(group="ops")
     async def do_side(self, side: str | None) -> None:
         if not self.fern:
             return
         if side is None:
-            current = f"{SIDE_LABEL[self.fern.side]}用" if self.fern.side else "指定なし (両用)"
-            self.log_line(f"用途: {current}  [dim](/side client|server|none)[/]")
+            current = SIDE_FOR[self.fern.side]
+            self.log_line(tr('用途: {current}  [dim](/side client|server|none)[/]', current=current))
             self._report_side_conflicts(await self.fern.side_conflicts())
             return
         async with self.op_lock:
-            token = self._busy_start("用途を確認中")
+            token = self._busy_start(tr('用途を確認中'))
             try:
                 conflicts = await self.fern.set_side(None if side == "none" else side)
             except FernError as e:
@@ -958,7 +970,7 @@ class FernApp(App):
                 return
             finally:
                 self._busy_end(token)
-        self.log_line(f"[green]✓[/] 用途を{SIDE_LABEL[self.fern.side] + '用' if self.fern.side else '指定なし'}にしました")
+        self.log_line(tr('[green]✓[/] 用途を {side} にしました', side=SIDE_FOR[self.fern.side]))
         self._report_side_conflicts(conflicts)
         self._render_topbar()
 
@@ -976,29 +988,29 @@ class FernApp(App):
             return
         if release is None:
             if force:
-                self.log_line(f"[green]✓[/] Fern {__version__} は最新です")
+                self.log_line(tr('[green]✓[/] Fern {version__} は最新です', version__=__version__))
             return
-        self.log_line(f"[yellow]↑[/] Fern [b]{release.version}[/] が出ています (現在 {__version__})  [dim]{release.page}[/]")
+        self.log_line(tr('[yellow]↑[/] Fern [b]{version}[/] が出ています (現在 {version__})  [dim]{page}[/]', version=release.version, version__=__version__, page=release.page))
         if not selfupdate.is_binary():
             if force:
                 self.log_line(f"[dim]{selfupdate.SOURCE_HINT}[/]")
             return
         if not force and not self.fern.config.auto_update:
-            self.log_line("[dim]/self-update で更新できます (fern config auto-update on で自動更新)[/]")
+            self.log_line(tr('[dim]/self-update で更新できます (fern config auto-update on で自動更新)[/]'))
             return
         if force and not await self.push_screen_wait(
-            ConfirmScreen("↑ Fern", Text(f"Fern {__version__} → {release.version}\n{selfupdate.executable()}"), "更新しますか?")
+            ConfirmScreen("↑ Fern", Text(f"Fern {__version__} → {release.version}\n{selfupdate.executable()}"), tr('更新しますか?'))
         ):
             return
-        token = self._busy_start(f"Fern {release.version} を取得中")
+        token = self._busy_start(tr('Fern {version} を取得中', version=release.version))
         try:
             path = await selfupdate.install(self.fern.client, release)
         except SourceError as e:
-            self.log_line(f"[red]✗[/] Fern の更新に失敗しました: {e}")
+            self.log_line(tr('[red]✗[/] Fern の更新に失敗しました: {e}', e=e))
             return
         finally:
             self._busy_end(token)
-        self.log_line(f"[green]✓[/] Fern {release.version} に更新しました。次回起動から新しい版になります [dim]({path})[/]")
+        self.log_line(tr('[green]✓[/] Fern {version} に更新しました。次回起動から新しい版になります [dim]({path})[/]', version=release.version, path=path))
 
     @work(group="ops")
     async def do_server(self, action: str) -> None:
@@ -1007,16 +1019,16 @@ class FernApp(App):
         fern, current, line = self.fern, self.fern.manifest.server, self._server_line
 
         if action == "install" and current:
-            self.log_line(f"[yellow]![/] 既に {line(current)} が入っています [dim](/server update)[/]")
+            self.log_line(tr('[yellow]![/] 既に {line} が入っています [dim](/server update)[/]', line=line(current)))
             return
         if action == "update" and not current:
-            self.log_line("[yellow]![/] サーバー本体は管理されていません [dim](/server install)[/]")
+            self.log_line(tr('[yellow]![/] サーバー本体は管理されていません [dim](/server install)[/]'))
             return
         if action == "status" and not current:
             why = fern.server_reason()
-            self.log_line(f"[dim]{why}[/]" if why else "サーバー本体は管理されていません [dim](/server install で導入)[/]")
+            self.log_line(f"[dim]{why}[/]" if why else tr('サーバー本体は管理されていません [dim](/server install で導入)[/]'))
             return
-        token = self._busy_start("サーバー本体を確認中")
+        token = self._busy_start(tr('サーバー本体を確認中'))
         try:
             release = await (fern.latest_server() if action == "install" else fern.server_update())
         except (SourceError, FernError) as e:
@@ -1027,13 +1039,13 @@ class FernApp(App):
         if action == "status":
             self.server_newer = release
             self.refresh_installed()
-            self.log_line(f"サーバー本体: {line(current)}  [dim]起動: {current.launch}[/]")
-            self.log_line(f"[yellow]↑[/] 更新があります: {line(release)} [dim](/server update)[/]" if release
-                          else "[green]✓[/] サーバー本体は最新です")
+            self.log_line(tr('サーバー本体: {line}  [dim]起動: {launch}[/]', line=line(current), launch=current.launch))
+            self.log_line(tr('[yellow]↑[/] 更新があります: {line} [dim](/server update)[/]', line=line(release)) if release
+                          else tr('[green]✓[/] サーバー本体は最新です'))
             return
         if release is None:
-            self.log_line("[green]✓[/] サーバー本体は最新です" if current
-                          else f"[yellow]![/] {fern.loader} に {fern.mc} 用のサーバー本体がありません")
+            self.log_line(tr('[green]✓[/] サーバー本体は最新です') if current
+                          else tr('[yellow]![/] {loader} に {mc} 用のサーバー本体がありません', loader=fern.loader, mc=fern.mc))
             return
         await self._install_server(release, action)
 
@@ -1048,12 +1060,12 @@ class FernApp(App):
         current, line = self.fern.manifest.server, self._server_line
         body = Text.from_markup((f"{line(current)} → " if current else "") + line(release))
         if release.installer:
-            body.append("\n\nインストーラーを Java で実行します (数分かかることがあります)", "dim")
-        question = {"install": "導入しますか?", "update": "更新しますか?"}.get(action, "このビルドに切り替えますか?")
+            body.append(tr('\n\nインストーラーを Java で実行します (数分かかることがあります)'), "dim")
+        question = {"install": tr('導入しますか?'), "update": tr('更新しますか?')}.get(action, tr('このビルドに切り替えますか?'))
         if not await self.push_screen_wait(ConfirmScreen(f"⚙ server {action}", body, question)):
             return
         async with self.op_lock:
-            token = self._busy_start(f"{release.software} を導入中")
+            token = self._busy_start(tr('{software} を導入中', software=release.software))
             try:
                 installed = await self.fern.install_server(release, lambda m: self.log_line(f"[dim]{m}[/]"))
             except FernError as e:
@@ -1061,9 +1073,9 @@ class FernApp(App):
                 return
             finally:
                 self._busy_end(token)
-        self.log_line(f"[green]✓[/] {line(installed)} を導入しました  [dim]起動: {installed.launch}[/]")
+        self.log_line(tr('[green]✓[/] {line} を導入しました  [dim]起動: {launch}[/]', line=line(installed), launch=installed.launch))
         if action == "install" and installed.software not in ("velocity", "waterfall", "bungeecord"):
-            self.log_line("[dim]初回起動後、EULA に同意する場合は eula.txt を eula=true にしてください[/]")
+            self.log_line(tr('[dim]初回起動後、EULA に同意する場合は eula.txt を eula=true にしてください[/]'))
         self.server_newer = None
         if action == "switch":
             try:
@@ -1079,7 +1091,7 @@ class FernApp(App):
             return
         fern = self.fern
         server = key == SERVER_KEY
-        token = self._busy_start("バージョン一覧を取得中")
+        token = self._busy_start(tr('バージョン一覧を取得中'))
         try:
             if server:
                 builds = await fern.server_builds()
@@ -1096,13 +1108,13 @@ class FernApp(App):
         finally:
             self._busy_end(token)
         if not rows:
-            self.log_line(f"[yellow]![/] {fern.mc} / {fern.loader} 用のバージョンがありません")
+            self.log_line(tr('[yellow]![/] {mc} / {loader} 用のバージョンがありません', mc=fern.mc, loader=fern.loader))
             return
         i = await self.push_screen_wait(VersionScreen(title, rows))
         if i is None:
             return
         if rows[i][3]:
-            self.log_line(f"[dim]{rows[i][0]} は現在のバージョンです[/]")
+            self.log_line(tr('[dim]{rows} は現在のバージョンです[/]', rows=rows[i][0]))
             return
         if server:
             try:
@@ -1120,7 +1132,7 @@ class FernApp(App):
                 return
             await self._apply_plan(plan, "⇄ version")
         if (now := fern.manifest.by_project(mod.project_id)) and now.version_id == files[i].version_id:
-            self.log_line(f"[dim]📌 {mod.name} を固定しました (p で解除すると更新の対象に戻ります)[/]")
+            self.log_line(tr('[dim]📌 {name} を固定しました (p で解除すると更新の対象に戻ります)[/]', name=mod.name))
         self.refresh_installed(keep=mod.project_id)
 
     @work(group="ops")
@@ -1128,12 +1140,12 @@ class FernApp(App):
         if not self.fern:
             return
         async with self.op_lock:
-            token = self._busy_start("同期中")
+            token = self._busy_start(tr('同期中'))
             try:
                 n, errors = await self.fern.sync(self._progress)
             finally:
                 self._busy_end(token)
-        self.log_line(f"[green]✓[/] {n} 件ダウンロードしました" if n else "[green]✓[/] 不足ファイルはありません")
+        self.log_line(tr('[green]✓[/] {n} 件ダウンロードしました', n=n) if n else tr('[green]✓[/] 不足ファイルはありません'))
         for e in errors:
             self.log_line(f"[red]✗[/] {e}")
 
@@ -1180,12 +1192,12 @@ class FernApp(App):
             if self.server_newer:
                 self.do_server("update")
             else:
-                self.log_line("[dim]サーバー本体は最新です (c で再確認)[/]")
+                self.log_line(tr('[dim]サーバー本体は最新です (c で再確認)[/]'))
         elif self._table_focused() and self.view == "installed" and (m := self.selected_mod()):
             if m.project_id in self.updates:
                 self.do_update([m.project_id])
             else:
-                self.log_line(f"[dim]{m.name} は最新です (c で再確認)[/]")
+                self.log_line(tr('[dim]{name} は最新です (c で再確認)[/]', name=m.name))
 
     def action_update_all(self) -> None:
         if self._table_focused():
@@ -1195,27 +1207,27 @@ class FernApp(App):
         if self._table_focused():
             self.check_updates()
 
-    def _server_row_only(self, what: str) -> bool:
+    def _server_row_only(self, message: str) -> bool:
         """True (after saying so) when the server row is selected for an action meant for mods."""
         if self._table_focused() and self.view == "installed" and self._server_selected():
-            self.log_line(f"[dim]サーバー本体は{what}できません[/]")
+            self.log_line(f"[dim]{message}[/]")
             return True
         return False
 
     def action_pin_selected(self) -> None:
-        if self._server_row_only("固定"):
+        if self._server_row_only(tr('サーバー本体は固定できません')):
             return
         if self._table_focused() and self.view == "installed" and (m := self.selected_mod()) and self.fern:
             self.fern.set_pinned(m.project_id, not m.pinned)
-            self.log_line(f"{'📌 固定' if m.pinned else '固定解除'}: {m.name}")
+            self.log_line(tr('{x}: {name}', x=tr('📌 固定') if m.pinned else tr('固定解除'), name=m.name))
             self.refresh_installed()
 
     def action_toggle_selected(self) -> None:
-        if self._server_row_only("無効化"):
+        if self._server_row_only(tr('サーバー本体は無効化できません')):
             return
         if self._table_focused() and self.view == "installed" and (m := self.selected_mod()) and self.fern:
             self.fern.toggle(m.project_id)
-            self.log_line(f"{'[red]無効[/]' if m.disabled else '[green]有効[/]'}: {m.name}")
+            self.log_line(tr('{x}: {name}', x=tr('[red]無効[/]') if m.disabled else tr('[green]有効[/]'), name=m.name))
             self.refresh_installed()
 
     def action_versions_selected(self) -> None:

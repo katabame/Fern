@@ -9,6 +9,7 @@ import httpx
 
 from fern.models import HANGAR, Dependency, ModFile, Project
 from fern.sources import SourceError
+from fern.i18n import tr
 
 API = "https://hangar.papermc.io/api/v1"
 SITE = "https://hangar.papermc.io"
@@ -36,11 +37,11 @@ class Hangar:
         try:
             r = await self.client.get(API + path, params=params)
         except httpx.HTTPError as e:
-            raise SourceError(f"Hangar への接続に失敗しました: {e}") from e
+            raise SourceError(tr('Hangar への接続に失敗しました: {e}', e=e)) from e
         if r.status_code == 404:
             return None
         if r.status_code >= 400:
-            raise SourceError(f"Hangar API エラー {r.status_code}: {r.text[:200]}")
+            raise SourceError(tr('Hangar API エラー {status_code}: {text}', status_code=r.status_code, text=r.text[:200]))
         return r.json()
 
     # --- projects -------------------------------------------------------

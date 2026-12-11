@@ -12,9 +12,13 @@ from textual.command import CommandList, CommandPalette
 from textual.dom import DOMNode
 from textual.widgets.option_list import Option
 
-PALETTE_PLACEHOLDER = "コマンドを検索…"
-THEME_PLACEHOLDER = "テーマを検索…"
-NO_MATCHES = "一致するものがありません"
+from fern import i18n
+
+# In English, Textual's own wording is used as is; everything below applies to Japanese only.
+JAPANESE = i18n.LANG == "ja"
+PALETTE_PLACEHOLDER = "コマンドを検索…" if JAPANESE else "Search for commands…"
+THEME_PLACEHOLDER = "テーマを検索…" if JAPANESE else "Search for themes…"
+NO_MATCHES = "一致するものがありません" if JAPANESE else "No matches found"
 
 # English binding description / tooltip in Textual -> Japanese.
 BINDING_JA: dict[str, str] = {
@@ -126,6 +130,8 @@ def localize_bindings() -> None:
         for sub in cls.__subclasses__():
             yield from walk(sub)
 
+    if not JAPANESE:
+        return
     classes = list(dict.fromkeys(walk(DOMNode)))
     for cls in classes:
         title = cls.__dict__.get("BINDING_GROUP_TITLE")

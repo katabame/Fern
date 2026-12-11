@@ -26,7 +26,8 @@ uv run --group build pyinstaller --noconfirm --clean fern.spec   # 単体バイ�
 
 ## 規約
 
-- **UI の文言とエラーメッセージは日本語**、コードとコメントとコミットメッセージは英語で書きます。
+- **UI の文言とエラーメッセージは日本語と英語の 2 言語**です。文言は日本語で書いて `tr()`（`fern.i18n`）で包み、英訳を `src/fern/locale/en.py` に追加します。値は `tr("{name} は最新です", name=m.name)` のように名前付きの置換で渡し、日本語の語順で断片をつなげないでください（英訳できなくなります）。`tests/test_i18n.py` が訳の抜け・余り・置換名の不一致を検出します。コードとコメントとコミットメッセージは英語で書きます。
+- 言語は `fern.i18n` の import 時に決まります（`FERN_LANG` → config の `language` → OS ロケール）。テストは `tests/conftest.py` で日本語に固定しています。Textual 自体の英語表示を日本語にする処理（`tui/i18n.py`）は日本語のときだけ働きます。
 - Rich markup では、`[` の後に英小文字が続くとタグとして解釈されます。文字としての角括弧は `\\[` とエスケープします（例: `/server \\[install|update]`）。
 - Rich の Table で列が潰れないよう、幅を固定した列と `ratio` を組み合わせます。表のセルには改行を入れません。
 - 外部 API の失敗は `SourceError` として送出し、CLI と TUI の側で表示します。
@@ -34,6 +35,7 @@ uv run --group build pyinstaller --noconfirm --clean fern.spec   # 単体バイ�
 - TUI で時間のかかる処理は `@work` の worker で実行し、確認ダイアログには `push_screen_wait(ConfirmScreen(...))` を使います。
 - プラグイン環境では、表示上の単位を「mods」ではなく「plugins」にします（`content_label` と `_unit`）。
 - CLI・TUI・README の 3 か所は揃えます。コマンドを追加したら、TUI の `/` コマンド、`screens.py` のヘルプ、README も更新します。
+- **README は日本語版（`README.md`）と英語版（`README.en.md`）の 2 つあります。どちらかを変えるときは、必ず同じ変更をもう一方にも加えます。** 見出し・節の順序・コード例は両者で揃え、節へのリンク（`#...`）はそれぞれの言語の見出しに合わせます。英語版では、Fern の UI が日本語であることを前提に、画面上の日本語ラベルはそのまま引用します。
 
 ## テスト
 

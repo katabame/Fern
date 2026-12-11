@@ -1,10 +1,13 @@
 # 🌿 Fern
 
-ターミナルで Minecraft の Mod 環境やサーバーのプラグイン環境を管理するツールです。btop 風のパネル UI と、Claude Code 風のプロンプト（スラッシュコマンド補完つき）で操作します。
+日本語 | [English](README.en.md)
+
+ターミナルで Minecraft の Mod 環境やサーバーのプラグイン環境を管理するツールです。btop 風のパネル UI と、Claude Code 風のプロンプト（スラッシュコマンド補完つき）で操作します。画面の表示は日本語と英語に対応しています（[詳しく](#表示言語)）。
 
 - **入手先**: Modrinth を優先し、見つからないときや対応ファイルがないときだけ CurseForge（Mod）や Hangar（プラグイン）を使います
 - **依存関係**: 必須の依存 Mod を自動で追加し、不要になった依存は削除時に提案します
-- **更新**: 一括チェックと更新。バージョンの固定 (pin) もできます。ダウングレードはしません
+- **更新**: 一括チェックと更新。バージョンの固定 (pin) もできます。更新で勝手にダウングレードすることはありません
+- **ダウングレード**: Mod・プラグイン・サーバー本体を、公開バージョンの一覧から選んで入れ替えられます（[詳しく](#特定のバージョンに戻すダウングレード)）
 - **バージョン切り替え**: Minecraft のバージョンやローダーを後から変更できます。Mod は切り替え先に合うファイルに入れ替わり、失敗したら自動で元に戻ります
 - **既存環境の取り込み**: `mods/` にある jar を、SHA-1 (Modrinth) と fingerprint (CurseForge) で識別します
 - **共有**: `fern.toml` を配れば、`fern sync` で同じ環境を再現できます
@@ -214,9 +217,20 @@ fern config curseforge-key <KEY>   # または環境変数 FERN_CURSEFORGE_API_K
 ## 設定
 
 - `fern.toml`: 環境ごとのマニフェスト（Minecraft のバージョン、ローダー、Mod 一覧）
-- `~/.config/fern/config.toml`: CurseForge API キー、`allow_prerelease`（`fern config prerelease on`）、`auto_update`（`fern config auto-update on`）
+- `~/.config/fern/config.toml`: CurseForge API キー、`allow_prerelease`（`fern config prerelease on`）、`auto_update`（`fern config auto-update on`）、`language`（`fern config language ja`）
 
 リリース版があればリリース版を選び、なければ beta / alpha を使います。
+
+### 表示言語
+
+画面（TUI、CLI のメッセージ、ヘルプ）は日本語と英語で表示できます。既定では OS のロケールに合わせ、`LANG`（または `LC_ALL` / `LC_MESSAGES`）が `ja` で始まれば日本語、それ以外は英語になります。
+
+```sh
+fern config language ja     # または en。auto で OS に合わせる設定に戻す（TUI では /language ja）
+FERN_LANG=en fern           # その回だけ切り替える（設定より優先）
+```
+
+TUI で変更した場合は、次回の起動から反映されます。
 
 ## 開発
 

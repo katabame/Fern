@@ -21,6 +21,7 @@ import httpx
 
 from fern.manifest import ServerInstall
 from fern.sources import SourceError
+from fern.i18n import tr
 
 FILL = "https://fill.papermc.io/v3"
 PURPUR = "https://api.purpurmc.org/v2/purpur"
@@ -42,8 +43,8 @@ PROXIES = ("velocity", "waterfall", "bungeecord")
 INSTALLER_SOFTWARE = ("forge", "neoforge", "quilt")
 SUPPORTED = (*PAPER_PROJECTS, "purpur", "bungeecord", "sponge", "fabric", *INSTALLER_SOFTWARE)
 UNMANAGED = {
-    "spigot": "Spigot は jar が配布されていないため管理できません (BuildTools でビルドが必要)。互換の paper の利用を検討してください",
-    "bukkit": "Bukkit は jar が配布されていないため管理できません (BuildTools でビルドが必要)。互換の paper の利用を検討してください",
+    "spigot": tr('Spigot は jar が配布されていないため管理できません (BuildTools でビルドが必要)。互換の paper の利用を検討してください'),
+    "bukkit": tr('Bukkit は jar が配布されていないため管理できません (BuildTools でビルドが必要)。互換の paper の利用を検討してください'),
 }
 HOMEPAGES = {
     "paper": "https://papermc.io/software/paper",
@@ -67,7 +68,7 @@ def unsupported_reason(software: str) -> str | None:
     if software in UNMANAGED:
         return UNMANAGED[software]
     if software not in SUPPORTED:
-        return f"{software} のサーバー本体は管理できません"
+        return tr('{software} のサーバー本体は管理できません', software=software)
     return None
 
 
@@ -88,11 +89,11 @@ async def _json(client: httpx.AsyncClient, url: str, params: dict | None = None)
     try:
         r = await client.get(url, params=params)
     except httpx.HTTPError as e:
-        raise SourceError(f"{httpx.URL(url).host} への接続に失敗しました: {e}") from e
+        raise SourceError(tr('{host} への接続に失敗しました: {e}', host=httpx.URL(url).host, e=e)) from e
     if r.status_code == 404:
         return None
     if r.status_code >= 400:
-        raise SourceError(f"{httpx.URL(url).host} エラー {r.status_code}")
+        raise SourceError(tr('{host} エラー {status_code}', host=httpx.URL(url).host, status_code=r.status_code))
     return r.json()
 
 
@@ -100,7 +101,7 @@ async def _text(client: httpx.AsyncClient, url: str) -> str | None:
     try:
         r = await client.get(url)
     except httpx.HTTPError as e:
-        raise SourceError(f"{httpx.URL(url).host} への接続に失敗しました: {e}") from e
+        raise SourceError(tr('{host} への接続に失敗しました: {e}', host=httpx.URL(url).host, e=e)) from e
     return r.text if r.status_code < 400 else None
 
 
@@ -284,7 +285,7 @@ async def _neoforge(client, minecraft: str, prerelease: bool) -> ServerInstall |
         if metadata:
             break
     if not metadata:
-        raise SourceError(errors[0] if errors else "NeoForge のバージョン一覧を取得できませんでした")
+        raise SourceError(errors[0] if errors else tr('NeoForge のバージョン一覧を取得できませんでした'))
     prefix = neoforge_prefix(minecraft)
     versions = [v for v in re.findall(r"<version>([^<]+)</version>", metadata) if v.startswith(prefix)]
     if not versions:
@@ -466,7 +467,7 @@ async def _neoforge_builds(client, software: str, minecraft: str) -> list[Server
         except SourceError:
             continue
     if not metadata:
-        raise SourceError("NeoForge のバージョン一覧を取得できませんでした")
+        raise SourceError(tr('NeoForge のバージョン一覧を取得できませんでした'))
     prefix = neoforge_prefix(minecraft)
     versions = [v for v in re.findall(r"<version>([^<]+)</version>", metadata) if v.startswith(prefix)]
     return [
@@ -517,7 +518,7 @@ async def complete(client: httpx.AsyncClient, release: ServerInstall) -> ServerI
             (a for a in info.get("assets", []) if a.get("classifier") == "universal" and a.get("extension") == "jar"), None
         )
         if not asset:
-            raise SourceError(f"SpongeVanilla {release.version} の jar が見つかりません")
+            raise SourceError(tr('SpongeVanilla {version} の jar が見つかりません', version=release.version))
         release.url = asset["downloadUrl"]
         release.filename = asset["downloadUrl"].rsplit("/", 1)[1]
         if asset.get("sha1"):
@@ -539,17 +540,16 @@ async def run_installer(java: str, installer: Path, args: list[str], cwd: Path) 
     except TimeoutError:
         proc.kill()
         await proc.wait()
-        raise SourceError(f"インストーラーが {INSTALLER_TIMEOUT // 60} 分以内に終わりませんでした") from None
+        raise SourceError(tr('インストーラーが {x} 分以内に終わりませんでした', x=INSTALLER_TIMEOUT // 60)) from None
     if proc.returncode != 0:
         text = out.decode("utf-8", "replace")
         if m := re.search(r"Failed to establish connection to (https?://[^/\s]+)", text):
             host = httpx.URL(m.group(1)).host
             raise SourceError(
-                f"インストーラーが {host} に接続できませんでした。ネットワークや DNS フィルタ、"
-                f"プロキシで {host} がブロックされていないか確認してください"
+                tr('インストーラーが {host} に接続できませんでした。ネットワークや DNS フィルタ、プロキシで {host} がブロックされていないか確認してください', host=host)
             )
         tail = "\n".join(text.strip().splitlines()[-8:])
-        raise SourceError(f"インストーラーが失敗しました (終了コード {proc.returncode})\n{tail}")
+        raise SourceError(tr('インストーラーが失敗しました (終了コード {returncode})\n{tail}', returncode=proc.returncode, tail=tail))
 
 
 def launch_command(install: ServerInstall, root: Path) -> str:

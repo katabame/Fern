@@ -30,6 +30,7 @@ from fern.sources import SourceError, compatible_loaders, hangar, make_client
 from fern.sources.curseforge import CurseForge
 from fern.sources.hangar import Hangar
 from fern.sources.modrinth import Modrinth
+from fern.i18n import tr
 
 Progress = Callable[[str], None]
 
@@ -130,9 +131,9 @@ def init_environment(
     """
     path = root / MANIFEST_NAME
     if path.exists():
-        raise FernError(f"{path} は既に存在します")
+        raise FernError(tr('{path} は既に存在します', path=path))
     if side and side not in SIDES:
-        raise FernError(f"side は {' / '.join(SIDES)} のいずれかです")
+        raise FernError(tr('side は {items} のいずれかです', items=' / '.join(SIDES)))
     if is_plugin_loader(loader):
         side = None
     m = Manifest(
@@ -195,9 +196,9 @@ class Fern:
     def _source_error(self, source: str) -> str | None:
         """Why ``source`` can't be used in this environment."""
         if source == CURSEFORGE and is_plugin_loader(self.loader):
-            return "プラグイン環境では CurseForge は使えません"
+            return tr('プラグイン環境では CurseForge は使えません')
         if source == HANGAR and not self.use_hangar:
-            return "Hangar は paper / purpur / velocity / waterfall の環境でのみ使えます"
+            return tr('Hangar は paper / purpur / velocity / waterfall の環境でのみ使えます')
         return None
 
     # ------------------------------------------------------------------ search
@@ -225,7 +226,7 @@ class Fern:
             if self.cf.available:
                 await add_unseen(self.cf.search(query, self.mc, self.loader, limit))
             elif source == CURSEFORGE:
-                warnings.append("CurseForge API キーが未設定です")
+                warnings.append(tr('CurseForge API キーが未設定です'))
         if source in (None, HANGAR) and self.use_hangar:
             await add_unseen(self.hg.search(query, self.mc, self.loader, limit))
         for p in results:
@@ -251,7 +252,7 @@ class Fern:
                     raise FernError(why)
                 p = await self.project(source, m.group(1))
                 if not p:
-                    raise FernError(f"{ref} が見つかりません")
+                    raise FernError(tr('{ref} が見つかりません', ref=ref))
                 return p, True
         if ":" in ref and (prefix := ref.split(":", 1)[0].lower()) in _PREFIXES:
             source, ident = _PREFIXES[prefix], ref.split(":", 1)[1]
@@ -259,7 +260,7 @@ class Fern:
                 raise FernError(why)
             p = await self.project(source, ident)
             if not p:
-                raise FernError(f"{ref} が見つかりません")
+                raise FernError(tr('{ref} が見つかりません', ref=ref))
             return p, True
 
         # Modrinth first: exact slug/id, then exact name match in search
@@ -290,7 +291,7 @@ class Fern:
             return mr_hits[0], False
         if other_hits:
             return other_hits[0], False
-        raise FernError(f"'{ref}' に一致する{self.label}が見つかりません")
+        raise FernError(tr("'{ref}' に一致する{label}が見つかりません", ref=ref, label=self.label))
 
     # --------------------------------------------------------------- versions
 
@@ -342,10 +343,10 @@ class Fern:
                 plan.problems.append(str(e))
                 continue
             if self._installed_match(project):
-                plan.problems.append(f"{project.name} は既にインストールされています")
+                plan.problems.append(tr('{name} は既にインストールされています', name=project.name))
                 continue
             if why := side_conflict(project, self.side):
-                plan.problems.append(f"{project.name} は{why}のため、{SIDE_LABEL[self.side]}環境には入れません")
+                plan.problems.append(tr('{name} は{why}のため、{SIDE_LABEL}環境には入れません', name=project.name, why=why, SIDE_LABEL=SIDE_LABEL[self.side]))
                 continue
             if any(c.project.id == project.id for c in plan.changes):
                 continue
@@ -355,7 +356,7 @@ class Fern:
                     if alt_file := await self.pick_file(alt):
                         project, file = alt, alt_file
             if file is None:
-                plan.problems.append(f"{project.name}: {self.mc} / {self.loader} 対応のファイルがありません")
+                plan.problems.append(tr('{name}: {mc} / {loader} 対応のファイルがありません', name=project.name, mc=self.mc, loader=self.loader))
                 continue
             file.project = project
             plan.changes.append(Change("install", file, project))
@@ -386,13 +387,13 @@ class Fern:
                         project_id = dep_file.project_id
                     project = await self.project(dep.source, project_id)
                     if project is None:
-                        plan.problems.append(f"{change.project.name} の依存 {project_id} が見つかりません")
+                        plan.problems.append(tr('{name} の依存 {project_id} が見つかりません', name=change.project.name, project_id=project_id))
                         continue
                     if inst := self._installed_match(project):
                         change.depends_on.append(inst.project_id)
                         continue
                     if why := side_conflict(project, self.side):
-                        plan.problems.append(f"{change.project.name} の依存 {project.name} は{why}のため入れません")
+                        plan.problems.append(tr('{name} の依存 {name2} は{why}のため入れません', name=change.project.name, name2=project.name, why=why))
                         continue
                     planned = next((c for c in plan.changes if _norm(c.project.slug) == _norm(project.slug)), None)
                     if planned:
@@ -402,11 +403,11 @@ class Fern:
                         dep_file = await self.pick_file(project, mc, ld)
                     if dep_file is None:
                         plan.problems.append(
-                            f"{change.project.name} の依存 {project.name} に {mc} / {ld} 対応ファイルがありません"
+                            tr('{name} の依存 {name2} に {mc} / {ld} 対応ファイルがありません', name=change.project.name, name2=project.name, mc=mc, ld=ld)
                         )
                         continue
                     dep_file.project = project
-                    new = Change("install", dep_file, project, dependency=True, reason=f"{change.project.name} の依存")
+                    new = Change("install", dep_file, project, dependency=True, reason=tr('{name} の依存', name=change.project.name))
                     plan.changes.append(new)
                     change.depends_on.append(project.id)
                     queue.append(new)
@@ -423,7 +424,7 @@ class Fern:
                 if m := self.manifest.find(k):
                     mods.append(m)
                 else:
-                    plan.problems.append(f"'{k}' はインストールされていません")
+                    plan.problems.append(tr("'{k}' はインストールされていません", k=k))
         else:
             mods = [m for m in self.manifest.mods if not m.pinned]
 
@@ -442,7 +443,7 @@ class Fern:
             try:
                 project = await self.project(mod.source, mod.project_id)
                 if not project:
-                    plan.problems.append(f"{mod.name}: プロジェクトが見つかりません")
+                    plan.problems.append(tr('{name}: プロジェクトが見つかりません', name=mod.name))
                     return None
                 file = await self.pick_file(project)
             except SourceError as e:
@@ -467,7 +468,7 @@ class Fern:
         mod = self._require(key)
         project = await self.project(mod.source, mod.project_id)
         if not project:
-            raise FernError(f"{mod.name}: プロジェクトが見つかりません")
+            raise FernError(tr('{name}: プロジェクトが見つかりません', name=mod.name))
         async with self._sem:
             files = await self.src(project.source).list_files(project.id, self.mc, self.loader)
         for f in files:
@@ -486,9 +487,9 @@ class Fern:
             mod, files = await self.mod_versions(key)
             file = next((f for f in files if version in (f.version_id, f.version)), None)
             if not file:
-                raise FernError(f"{mod.name} に {self.mc} / {self.loader} 用の '{version}' はありません")
+                raise FernError(tr("{name} に {mc} / {loader} 用の '{version}' はありません", name=mod.name, mc=self.mc, loader=self.loader, version=version))
         if file.version_id == mod.version_id:
-            raise FernError(f"{mod.name} は既に {file.version} です")
+            raise FernError(tr('{name} は既に {version} です', name=mod.name, version=file.version))
         project = file.project or await self.project(mod.source, mod.project_id)
         plan = Plan([Change("switch", file, project, old=mod, dependency=mod.dependency, pin=pin)])
         await self._expand_dependencies(plan)
@@ -563,17 +564,17 @@ class Fern:
         try:
             async with self.client.stream("GET", url) as r:
                 if r.status_code >= 400:
-                    raise FernError(f"ダウンロード失敗 (HTTP {r.status_code})")
+                    raise FernError(tr('ダウンロード失敗 (HTTP {status_code})', status_code=r.status_code))
                 with tmp.open("wb") as out:
                     async for chunk in r.aiter_bytes(1 << 16):
                         out.write(chunk)
                         h.update(chunk)
         except httpx.HTTPError as e:
             tmp.unlink(missing_ok=True)
-            raise FernError(f"ダウンロード失敗: {e}") from e
+            raise FernError(tr('ダウンロード失敗: {e}', e=e)) from e
         if expected and h.hexdigest() != expected.lower():
             tmp.unlink(missing_ok=True)
-            raise FernError("ハッシュが一致しません")
+            raise FernError(tr('ハッシュが一致しません'))
         tmp.replace(dest)
 
     # --------------------------------------------------------------- migration
@@ -587,24 +588,23 @@ class Fern:
         loader = loader or self.loader
         mp = MigrationPlan(minecraft, loader)
         if (minecraft, loader) == (self.mc, self.loader):
-            raise FernError(f"既に {minecraft} / {loader} です")
+            raise FernError(tr('既に {minecraft} / {loader} です', minecraft=minecraft, loader=loader))
         if is_plugin_loader(loader) != is_plugin_loader(self.loader):
             raise FernError(
-                f"{self.loader} ({self.label}) から {loader} ({content_label(loader)}) には切り替えられません。"
-                "別の環境を作成してください"
+                tr('{loader} ({label}) から {loader2} ({content_label}) には切り替えられません。別の環境を作成してください', loader=self.loader, label=self.label, loader2=loader, content_label=content_label(loader))
             )
         try:
             known = await self.mr.game_versions(include_snapshots=True)
         except SourceError:
             known = []
         if known and minecraft not in known:
-            raise FernError(f"Minecraft {minecraft} は存在しないバージョンです")
+            raise FernError(tr('Minecraft {minecraft} は存在しないバージョンです', minecraft=minecraft))
 
         async def check(mod: InstalledMod) -> None:
             try:
                 project = await self.project(mod.source, mod.project_id)
                 if not project:
-                    mp.plan.problems.append(f"{mod.name}: プロジェクトが見つかりません")
+                    mp.plan.problems.append(tr('{name}: プロジェクトが見つかりません', name=mod.name))
                     mp.unavailable.append(mod)
                     return
                 if mod.pinned and await self._file_supports(mod, minecraft, loader):
@@ -627,7 +627,7 @@ class Fern:
             else:
                 file.project = project
                 if mod.pinned:
-                    mp.plan.problems.append(f"{mod.name} は固定されていますが、{minecraft} 用に {file.version} へ変更します")
+                    mp.plan.problems.append(tr('{name} は固定されていますが、{minecraft} 用に {version} へ変更します', name=mod.name, minecraft=minecraft, version=file.version))
                 mp.plan.changes.append(Change("update", file, project, old=mod, dependency=mod.dependency))
 
         await asyncio.gather(*(check(m) for m in self.manifest.mods))
@@ -635,10 +635,10 @@ class Fern:
             try:
                 mp.server = await self.latest_server(minecraft, loader)
             except SourceError as e:
-                mp.plan.problems.append(f"サーバー本体: {e}")
+                mp.plan.problems.append(tr('サーバー本体: {e}', e=e))
             if mp.server is None:
                 mp.server_missing = True
-                mp.plan.problems.append(f"サーバー本体 {loader} に {minecraft} 用のビルドがないため切り替えられません")
+                mp.plan.problems.append(tr('サーバー本体 {loader} に {minecraft} 用のビルドがないため切り替えられません', loader=loader, minecraft=minecraft))
         mp.plan.changes.sort(key=lambda c: c.project.name.lower())
         mp.unavailable.sort(key=lambda m: m.name.lower())
         await self._expand_dependencies(mp.plan, minecraft, loader)
@@ -647,7 +647,7 @@ class Fern:
         for c in mp.plan.changes:
             for pid in c.depends_on:
                 if pid in missing:
-                    mp.plan.problems.append(f"{c.project.name} が必要とする {missing[pid].name} は {minecraft} / {loader} にありません")
+                    mp.plan.problems.append(tr('{name} が必要とする {name2} は {minecraft} / {loader} にありません', name=c.project.name, name2=missing[pid].name, minecraft=minecraft, loader=loader))
         return mp
 
     async def _file_supports(self, mod: InstalledMod, minecraft: str, loader: str) -> bool:
@@ -666,9 +666,9 @@ class Fern:
     ) -> MigrationResult:
         """Apply a migration. Replaced jars go to .fern/backups/<time>/; on any failure everything is put back."""
         if unavailable not in UNAVAILABLE_ACTIONS:
-            raise FernError(f"unavailable は {', '.join(UNAVAILABLE_ACTIONS)} のいずれかです")
+            raise FernError(tr('unavailable は {items} のいずれかです', items=', '.join(UNAVAILABLE_ACTIONS)))
         if mp.server_missing:
-            raise FernError(f"サーバー本体 {mp.loader} に {mp.minecraft} 用のビルドがありません")
+            raise FernError(tr('サーバー本体 {loader} に {minecraft} 用のビルドがありません', loader=mp.loader, minecraft=mp.minecraft))
         root = self.manifest.root
         backup = root / ".fern" / "backups" / f"{time.strftime('%Y%m%d-%H%M%S')}-{self.mc}-{self.loader}"
         backup.mkdir(parents=True, exist_ok=False)
@@ -678,7 +678,7 @@ class Fern:
         res.errors = await self.execute(mp.plan, progress, backup=backup)
         manual = mp.plan.manual
         if manual:
-            res.errors += [f"{c.project.name}: 作者が外部ダウンロードを許可していません → {c.project.url}" for c in manual]
+            res.errors += [tr('{name}: 作者が外部ダウンロードを許可していません → {url}', name=c.project.name, url=c.project.url) for c in manual]
         if not res.errors and mp.server:
             try:
                 await self.install_server(mp.server, progress, backup=backup)
@@ -731,7 +731,7 @@ class Fern:
     def server_reason(self, software: str | None = None) -> str | None:
         """Why the server software of this environment can't be managed (None when it can)."""
         if self.side == "client":
-            return "用途がクライアントの環境ではサーバー本体を管理できません (`fern side server` で変更)"
+            return tr('用途がクライアントの環境ではサーバー本体を管理できません (`fern side server` で変更)')
         return server_sw.unsupported_reason(software or self.loader)
 
     async def latest_server(self, minecraft: str | None = None, loader: str | None = None) -> ServerInstall | None:
@@ -762,7 +762,7 @@ class Fern:
         if isinstance(build, str):
             found = next((b for b in await self.server_builds() if build in (b.build, b.version)), None)
             if not found:
-                raise FernError(f"{self.loader} {self.mc} にビルド '{build}' はありません")
+                raise FernError(tr("{loader} {mc} にビルド '{build}' はありません", loader=self.loader, mc=self.mc, build=build))
             build = found
         return await server_sw.complete(self.client, build)
 
@@ -781,7 +781,7 @@ class Fern:
         if release.installer:
             java = server_sw.find_java()
             if not java:
-                raise FernError(f"{release.software} のインストーラーの実行に Java が必要です (PATH か JAVA_HOME に設定してください)")
+                raise FernError(tr('{software} のインストーラーの実行に Java が必要です (PATH か JAVA_HOME に設定してください)', software=release.software))
         root = self.manifest.root
         old = self.manifest.server
         if old:
@@ -805,7 +805,7 @@ class Fern:
                     shutil.rmtree(p, ignore_errors=True)
             if backup:
                 self._restore_server(backup)
-            raise FernError(f"サーバー本体 ({release.software} {release.version}) の導入に失敗しました: {e}") from e
+            raise FernError(tr('サーバー本体 ({software} {version}) の導入に失敗しました: {e}', software=release.software, version=release.version, e=e)) from e
         self.manifest.server = new
         if not is_plugin_loader(self.loader) and not self.manifest.side:
             self.manifest.side = "server"
@@ -824,10 +824,10 @@ class Fern:
             tmp = root / ".fern" / "tmp"
             tmp.mkdir(parents=True, exist_ok=True)
             installer = tmp / release.filename
-            say(f"↓ {release.software} {release.version} のインストーラー")
+            say(tr('↓ {software} {version} のインストーラー', software=release.software, version=release.version))
             await self._download(release.url, installer, **release.hashes)
             kept = {n: (root / n).read_bytes() for n in server_sw.USER_FILES if (root / n).exists()}
-            say(f"⚙ {release.software} {release.version} をインストール中 (数分かかることがあります)…")
+            say(tr('⚙ {software} {version} をインストール中 (数分かかることがあります)…', software=release.software, version=release.version))
             try:
                 await self._run_installer(java, installer, release.installer, root)  # type: ignore[arg-type]
             finally:
@@ -862,7 +862,7 @@ class Fern:
         """Stop managing the server software; its files go to a backup folder (returned)."""
         old = self.manifest.server
         if not old:
-            raise FernError("サーバー本体は管理されていません")
+            raise FernError(tr('サーバー本体は管理されていません'))
         root = self.manifest.root
         backup = root / ".fern" / "backups" / f"{time.strftime('%Y%m%d-%H%M%S')}-server-removed" / SERVER_BACKUP
         backup.mkdir(parents=True, exist_ok=True)
@@ -907,9 +907,9 @@ class Fern:
     async def set_side(self, side: str | None) -> list[tuple[InstalledMod, str]]:
         """Set the environment's side. Returns installed mods that don't run there, with the reason."""
         if is_plugin_loader(self.loader):
-            raise FernError("プラグイン環境は常にサーバー用です")
+            raise FernError(tr('プラグイン環境は常にサーバー用です'))
         if side and side not in SIDES:
-            raise FernError(f"side は {' / '.join(SIDES)} のいずれかです")
+            raise FernError(tr('side は {items} のいずれかです', items=' / '.join(SIDES)))
         self.manifest.side = side or None
         self.manifest.save()
         return await self.side_conflicts()
@@ -941,7 +941,7 @@ class Fern:
     def _require(self, key: str) -> InstalledMod:
         mod = self.manifest.find(key)
         if not mod:
-            raise FernError(f"'{key}' はインストールされていません")
+            raise FernError(tr("'{key}' はインストールされていません", key=key))
         return mod
 
     # -------------------------------------------------------------- scan / sync
@@ -961,7 +961,7 @@ class Fern:
         )
         if not jars:
             return res
-        say(f"{len(jars)} 個の未登録ファイルを照合中 (Modrinth)…")
+        say(tr('{n} 個の未登録ファイルを照合中 (Modrinth)…', n=len(jars)))
         sha1s = {p: await asyncio.to_thread(sha1_file, p) for p in jars}
         matched: dict[Path, ModFile] = {}
         try:
@@ -971,7 +971,7 @@ class Fern:
             say(str(e))
         rest = [p for p in jars if p not in matched]
         if rest and self.use_curseforge:
-            say(f"{len(rest)} 個を CurseForge で照合中…")
+            say(tr('{n} 個を CurseForge で照合中…', n=len(rest)))
             fps = {p: await asyncio.to_thread(curseforge_fingerprint, p) for p in rest}
             try:
                 by_fp = await self.cf.identify(list(fps.values()))
@@ -981,7 +981,7 @@ class Fern:
         rest = [p for p in jars if p not in matched]
         sha256s: dict[Path, str] = {}
         if rest and self.use_hangar:
-            say(f"{len(rest)} 個を Hangar で照合中…")
+            say(tr('{n} 個を Hangar で照合中…', n=len(rest)))
             sha256s = {p: await asyncio.to_thread(sha256_file, p) for p in rest}
             try:
                 by_sha256 = await self.hg.identify(list(sha256s.values()), self.loader)
@@ -1029,7 +1029,7 @@ class Fern:
 
         async def fetch(m: InstalledMod) -> None:
             if not m.url:
-                errors.append(f"{m.name}: 配布元が直接ダウンロードを許可していません。手動で {m.filename} を配置してください")
+                errors.append(tr('{name}: 配布元が直接ダウンロードを許可していません。手動で {filename} を配置してください', name=m.name, filename=m.filename))
                 return
             async with sem:
                 say(f"↓ {m.name} {m.version}")

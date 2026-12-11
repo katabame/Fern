@@ -7,6 +7,7 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 import tomli_w
+from fern.i18n import tr
 
 MANIFEST_NAME = "fern.toml"
 
@@ -94,9 +95,9 @@ class Manifest:
         try:
             data = tomllib.loads(path.read_text("utf-8"))
         except FileNotFoundError:
-            raise ManifestError(f"{path} が見つかりません。`fern init` で作成してください。") from None
+            raise ManifestError(tr('{path} が見つかりません。`fern init` で作成してください。', path=path)) from None
         except tomllib.TOMLDecodeError as e:
-            raise ManifestError(f"{path} の読み込みに失敗しました: {e}") from None
+            raise ManifestError(tr('{path} の読み込みに失敗しました: {e}', path=path, e=e)) from None
         env = data.get("environment", {})
         try:
             m = cls(
@@ -108,7 +109,7 @@ class Manifest:
                 side=env.get("side") or None,
             )
         except KeyError as e:
-            raise ManifestError(f"{path}: [environment] に {e.args[0]} がありません") from None
+            raise ManifestError(tr('{path}: [environment] に {args} がありません', path=path, args=e.args[0])) from None
         m.mods = [InstalledMod.from_dict(d) for d in data.get("mods", [])]
         if server := data.get("server"):
             m.server = ServerInstall.from_dict(server)

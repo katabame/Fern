@@ -16,6 +16,7 @@ from textual.widgets.option_list import Option
 
 from fern.core import Plan
 from fern.models import LOADERS, SOURCE_SHORT, default_dir, human_size, is_plugin_loader
+from fern.i18n import tr
 
 
 def plan_renderable(plan: Plan) -> RenderableType:
@@ -40,9 +41,9 @@ def plan_renderable(plan: Plan) -> RenderableType:
         if c.file.release_type != "release":
             ver.append(f" {c.file.release_type}", "magenta")
         if c.pin:
-            ver.append("  固定", "dim")
+            ver.append(tr('  固定'), "dim")
         if not c.file.url:
-            ver = Text("手動ダウンロードが必要", "red")
+            ver = Text(tr('手動ダウンロードが必要'), "red")
         t.add_row(mark, name, ver, SOURCE_SHORT[c.file.source], human_size(c.file.size))
     parts: list[RenderableType] = [t]
     for p in plan.problems:
@@ -52,11 +53,11 @@ def plan_renderable(plan: Plan) -> RenderableType:
 
 class ConfirmScreen(ModalScreen[bool]):
     BINDINGS = [
-        Binding("y,enter", "answer(True)", "はい"),
-        Binding("n,escape", "answer(False)", "いいえ"),
+        Binding("y,enter", "answer(True)", tr('はい')),
+        Binding("n,escape", "answer(False)", tr('いいえ')),
     ]
 
-    def __init__(self, title: str, body: RenderableType, question: str = "適用しますか?") -> None:
+    def __init__(self, title: str, body: RenderableType, question: str = tr('適用しますか?')) -> None:
         super().__init__()
         self._title, self._body, self._question = title, body, question
 
@@ -74,7 +75,7 @@ class ConfirmScreen(ModalScreen[bool]):
 class ChoiceScreen(ModalScreen[str | None]):
     """Like ConfirmScreen, but with several answers, each on its own key. Esc cancels."""
 
-    BINDINGS = [Binding("escape", "pick(None)", "キャンセル")]
+    BINDINGS = [Binding("escape", "pick(None)", tr('キャンセル'))]
 
     def __init__(self, title: str, body: RenderableType, question: str, choices: list[tuple[str, str, str]]) -> None:
         # choices: (key, label, value)
@@ -91,7 +92,7 @@ class ChoiceScreen(ModalScreen[str | None]):
             line = Text(self._question + "\n")
             for key, label, _ in self._choices:
                 line.append(f"[{key}]", "bold #7aa2f7").append(f" {label}   ")
-            line.append("[Esc]", "bold red").append(" キャンセル")
+            line.append("[Esc]", "bold red").append(tr(' キャンセル'))
             yield Label(line)
 
     def action_pick(self, value: str | None) -> None:
@@ -101,7 +102,7 @@ class ChoiceScreen(ModalScreen[str | None]):
 class VersionScreen(ModalScreen[int | None]):
     """Pick one version from a list (newest first). Returns its index, or None."""
 
-    BINDINGS = [Binding("escape,q", "pick_none", "キャンセル")]
+    BINDINGS = [Binding("escape,q", "pick_none", tr('キャンセル'))]
 
     def __init__(self, title: str, rows: list[tuple[str, str, str, bool]]) -> None:
         # rows: (version, release type, published date, is current)
@@ -116,11 +117,11 @@ class VersionScreen(ModalScreen[int | None]):
             line.append(("" if kind == "release" else kind).ljust(8), "magenta")
             line.append(date[:10].ljust(12), "dim")
             if current:
-                line.append("← 現在", "green")
+                line.append(tr('← 現在'), "green")
             options.append(Option(line, id=str(i)))
         with Vertical(id="dialog", classes="panel versions") as v:
             v.border_title = self._title
-            v.border_subtitle = f"{len(self._rows)} 件 · Enter で選択 · Esc で閉じる"
+            v.border_subtitle = tr('{n} 件 · Enter で選択 · Esc で閉じる', n=len(self._rows))
             yield OptionList(*options, id="version-list")
 
     def on_mount(self) -> None:
@@ -138,7 +139,7 @@ class VersionScreen(ModalScreen[int | None]):
 class InitScreen(ModalScreen[dict | None]):
     """First-run setup when the directory has no fern.toml."""
 
-    BINDINGS = [Binding("escape", "cancel", "キャンセル")]
+    BINDINGS = [Binding("escape", "cancel", tr('キャンセル'))]
 
     def __init__(self, root: Path, versions: list[str]) -> None:
         super().__init__()
@@ -146,38 +147,38 @@ class InitScreen(ModalScreen[dict | None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="dialog", classes="panel init") as v:
-            v.border_title = "🌿 新しい環境"
-            yield Static(Text.assemble(("場所  ", "dim"), str(self.root)), id="init-path")
-            yield Label("名前")
+            v.border_title = tr('🌿 新しい環境')
+            yield Static(Text.assemble((tr('場所  '), "dim"), str(self.root)), id="init-path")
+            yield Label(tr('名前'))
             yield Input(self.root.name, id="init-name")
-            yield Label("Minecraft バージョン")
+            yield Label(tr('Minecraft バージョン'))
             yield Select(
                 [(v, v) for v in self.versions] or [("1.21.1", "1.21.1")],
                 value=self.versions[0] if self.versions else "1.21.1",
                 allow_blank=False,
                 id="init-mc",
             )
-            yield Label("Mod ローダー / サーバー (プラグイン)")
+            yield Label(tr('Mod ローダー / サーバー (プラグイン)'))
             yield Select(
-                [(f"{l}  (プラグイン)" if is_plugin_loader(l) else l, l) for l in LOADERS],
+                [(tr('{l}  (プラグイン)', l=l) if is_plugin_loader(l) else l, l) for l in LOADERS],
                 value="fabric",
                 allow_blank=False,
                 id="init-loader",
             )
-            yield Label("用途", id="init-side-label")
+            yield Label(tr('用途'), id="init-side-label")
             yield Select(
-                [("指定なし (クライアント / サーバー両用)", "none"),
-                 ("クライアント (サーバー専用 Mod を除外)", "client"),
-                 ("サーバー (クライアント専用 Mod を除外)", "server")],
+                [(tr('指定なし (クライアント / サーバー両用)'), "none"),
+                 (tr('クライアント (サーバー専用 Mod を除外)'), "client"),
+                 (tr('サーバー (クライアント専用 Mod を除外)'), "server")],
                 value="none",
                 allow_blank=False,
                 id="init-side",
             )
-            yield Label("jar を置くフォルダ")
+            yield Label(tr('jar を置くフォルダ'))
             yield Input("mods", id="init-mods")
             with Horizontal(id="init-buttons"):
-                yield Button("作成", variant="success", id="init-ok")
-                yield Button("終了", id="init-cancel")
+                yield Button(tr('作成'), variant="success", id="init-ok")
+                yield Button(tr('終了'), id="init-cancel")
 
     def on_select_changed(self, event: Select.Changed) -> None:
         if event.select.id != "init-loader":
@@ -210,43 +211,44 @@ class InitScreen(ModalScreen[dict | None]):
 
 
 HELP_SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
-    ("プロンプト", [
-        ("テキスト + Enter", "検索 (Modrinth → CurseForge / Hangar)"),
-        ("/", "コマンド一覧 (Tab で補完, ↑↓ で選択)"),
-        ("↑ / ↓", "入力履歴"),
+    (tr('プロンプト'), [
+        (tr('テキスト + Enter'), tr('検索 (Modrinth → CurseForge / Hangar)')),
+        ("/", tr('コマンド一覧 (Tab で補完, ↑↓ で選択)')),
+        ("↑ / ↓", tr('入力履歴')),
     ]),
-    ("コマンド", [
-        ("/add <mod>", "追加 (slug / 名前 / URL / mr:x / cf:x / hg:x, 依存も自動追加)"),
-        ("/remove <mod>", "Mod を削除"),
-        ("/update [mod]", "更新 (引数なしで全て)"),
-        ("/check", "更新を確認"),
-        ("/pin /unpin <mod>", "バージョン固定 / 解除"),
-        ("/toggle <mod>", "有効 / 無効 (.disabled)"),
-        ("/migrate <ver> [loader]", "Minecraft バージョン / ローダーを切り替え (Mod も入れ替え)"),
-        ("/scan", "mods / plugins フォルダの未登録 jar を識別して取り込む"),
-        ("/sync", "fern.toml にあって手元にない jar を取得"),
-        ("/cf-key <KEY>", "CurseForge API キーを設定"),
-        ("/prerelease on|off", "beta / alpha を許可"),
-        ("/side client|server|none", "Mod 環境の用途 (合わない Mod を除外)"),
-        ("/server [install|update]", "サーバー本体 (Paper / Fabric / Forge など) の状態・導入・更新"),
-        ("/versions <mod|server>", "バージョン一覧から選んで切り替え (一覧では v)"),
-        ("/self-update", "Fern 本体を最新版に更新 (単体バイナリ)"),
+    (tr('コマンド'), [
+        ("/add <mod>", tr('追加 (slug / 名前 / URL / mr:x / cf:x / hg:x, 依存も自動追加)')),
+        ("/remove <mod>", tr('Mod を削除')),
+        ("/update [mod]", tr('更新 (引数なしで全て)')),
+        ("/check", tr('更新を確認')),
+        ("/pin /unpin <mod>", tr('バージョン固定 / 解除')),
+        ("/toggle <mod>", tr('有効 / 無効 (.disabled)')),
+        ("/migrate <ver> [loader]", tr('Minecraft バージョン / ローダーを切り替え (Mod も入れ替え)')),
+        ("/scan", tr('mods / plugins フォルダの未登録 jar を識別して取り込む')),
+        ("/sync", tr('fern.toml にあって手元にない jar を取得')),
+        ("/cf-key <KEY>", tr('CurseForge API キーを設定')),
+        ("/prerelease on|off", tr('beta / alpha を許可')),
+        ("/language ja|en|auto", tr('表示言語 (再起動後に反映)')),
+        ("/side client|server|none", tr('Mod 環境の用途 (合わない Mod を除外)')),
+        ("/server [install|update]", tr('サーバー本体 (Paper / Fabric / Forge など) の状態・導入・更新')),
+        ("/versions <mod|server>", tr('バージョン一覧から選んで切り替え (一覧では v)')),
+        ("/self-update", tr('Fern 本体を最新版に更新 (単体バイナリ)')),
         ("/clear /help /quit", ""),
     ]),
-    ("一覧でのキー", [
-        ("Enter / a", "検索結果を追加"),
-        ("d / Del", "削除"),
-        ("u / U", "選択中を更新 / すべて更新"),
-        ("c", "更新を確認"),
-        ("p", "固定の切り替え"),
-        ("v", "バージョンを選んで切り替え (ダウングレード)"),
-        ("Space", "有効 / 無効"),
-        ("o", "ブラウザで開く"),
-        ("1 / 2", "インストール済み / 検索結果"),
-        ("Tab", "パネル移動"),
-        ("i または /", "プロンプトへ"),
-        ("Esc", "一覧へ戻る"),
-        ("q", "終了"),
+    (tr('一覧でのキー'), [
+        ("Enter / a", tr('検索結果を追加')),
+        ("d / Del", tr('削除')),
+        ("u / U", tr('選択中を更新 / すべて更新')),
+        ("c", tr('更新を確認')),
+        ("p", tr('固定の切り替え')),
+        ("v", tr('バージョンを選んで切り替え (ダウングレード)')),
+        ("Space", tr('有効 / 無効')),
+        ("o", tr('ブラウザで開く')),
+        ("1 / 2", tr('インストール済み / 検索結果')),
+        ("Tab", tr('パネル移動')),
+        (tr('i または /'), tr('プロンプトへ')),
+        ("Esc", tr('一覧へ戻る')),
+        ("q", tr('終了')),
     ]),
 ]
 
@@ -265,10 +267,10 @@ def help_renderable() -> RenderableType:
 
 
 class HelpScreen(ModalScreen[None]):
-    BINDINGS = [Binding("escape,q,question_mark", "app.pop_screen", "閉じる")]
+    BINDINGS = [Binding("escape,q,question_mark", "app.pop_screen", tr('閉じる'))]
 
     def compose(self) -> ComposeResult:
         with VerticalScroll(id="dialog", classes="panel help") as v:
             v.border_title = "? help"
-            v.border_subtitle = "esc で閉じる"
+            v.border_subtitle = tr('esc で閉じる')
             yield Static(help_renderable())

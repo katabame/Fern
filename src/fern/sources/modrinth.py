@@ -9,6 +9,7 @@ import httpx
 
 from fern.models import MODRINTH, Dependency, ModFile, Project, is_plugin_loader
 from fern.sources import SourceError, compatible_loaders
+from fern.i18n import tr
 
 API = "https://api.modrinth.com/v2"
 
@@ -24,20 +25,20 @@ class Modrinth:
         try:
             r = await self.client.get(API + path, params=params)
         except httpx.HTTPError as e:
-            raise SourceError(f"Modrinth への接続に失敗しました: {e}") from e
+            raise SourceError(tr('Modrinth への接続に失敗しました: {e}', e=e)) from e
         if r.status_code == 404:
             return None
         if r.status_code >= 400:
-            raise SourceError(f"Modrinth API エラー {r.status_code}: {r.text[:200]}")
+            raise SourceError(tr('Modrinth API エラー {status_code}: {text}', status_code=r.status_code, text=r.text[:200]))
         return r.json()
 
     async def _post(self, path: str, body: dict) -> Any:
         try:
             r = await self.client.post(API + path, json=body)
         except httpx.HTTPError as e:
-            raise SourceError(f"Modrinth への接続に失敗しました: {e}") from e
+            raise SourceError(tr('Modrinth への接続に失敗しました: {e}', e=e)) from e
         if r.status_code >= 400:
-            raise SourceError(f"Modrinth API エラー {r.status_code}: {r.text[:200]}")
+            raise SourceError(tr('Modrinth API エラー {status_code}: {text}', status_code=r.status_code, text=r.text[:200]))
         return r.json()
 
     # --- projects -------------------------------------------------------
