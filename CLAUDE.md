@@ -14,7 +14,7 @@ uv run --group build pyinstaller --noconfirm --clean fern.spec   # 単体バイ�
 
 ## 構成
 
-- `src/fern/core.py`: `Fern` クラス。検索・解決・導入・更新・移行・同期・サーバー本体の管理といった処理の中心です。CLI と TUI の両方がここを呼びます。バージョンを選んだ切り替え（ダウングレード）は `mod_versions()` / `plan_switch()`（切り替え後に固定）と `server_builds()` / `server_build()` です。
+- `src/fern/core.py`: `Fern` クラス。検索・解決・導入・更新・移行・同期・サーバー本体の管理といった処理の中心です。CLI と TUI の両方がここを呼びます。バージョンを選んだ切り替え（ダウングレード）は `mod_versions()` / `plan_switch()`（切り替え後に固定）と `server_builds()` / `server_build()` です。プロジェクトの URL（Modrinth・CurseForge・Hangar）は `_URL_PATTERNS` / `_match_url()` で判定します。`resolve()`（`add` など）も `search()` もこれを使い、`search()` は URL を受け取るとそのプロジェクトを直接引いて 1 件だけ返します。
 - `src/fern/manifest.py`: `fern.toml` の読み書きを担います（`Manifest`、`InstalledMod`、`ServerInstall`）。`[server]` は `[[mods]]` より前に書き出します。
 - `src/fern/models.py`: ローダーの一覧（`MOD_LOADERS` / `PLUGIN_LOADERS`）、`side`、ソースの略号（MR / CF / HG）を定義しています。
 - `src/fern/sources/`: Modrinth・CurseForge・Hangar のクライアントです。`compatible_loaders` はローダー間の互換関係（quilt→fabric、purpur→paper など）を表します。
@@ -35,6 +35,7 @@ uv run --group build pyinstaller --noconfirm --clean fern.spec   # 単体バイ�
 - 外部 API の失敗は `SourceError` として送出し、CLI と TUI の側で表示します。
 - ダウンロードしたものは必ずハッシュで検証します（`_download(url, dest, sha1=…, sha256=…, md5=…)`）。ファイルを置き換える処理は、事前に `.fern/backups/` へ退避し、失敗したら元に戻します。
 - TUI で時間のかかる処理は `@work` の worker で実行し、確認ダイアログには `push_screen_wait(ConfirmScreen(...))` を使います。
+- TUI のプロンプト（`PromptInput`）は `select_on_focus=False` にしています。Textual の Input は既定でフォーカス時に全選択するため、一覧で `/` を押してプロンプトに `/` を入れた直後の入力で、`/` が上書きされてしまいます。
 - プラグイン環境では、表示上の単位を「mods」ではなく「plugins」にします（`content_label` と `_unit`）。
 - CLI・TUI・README の 3 か所は揃えます。コマンドを追加したら、TUI の `/` コマンド（`app.py` の `COMMANDS`）、`screens.py` のヘルプ、README も更新します。CLI と TUI で同じ処理が要るときは、`settings.py` のように共有のモジュールにまとめます。
 - **README は日本語版（`README.md`）と英語版（`README.en.md`）の 2 つあります。どちらかを変えるときは、必ず同じ変更をもう一方にも加えます。** 見出し・節の順序・コード例は両者で揃え、節へのリンク（`#...`）はそれぞれの言語の見出しに合わせます。画面上の表記を引用するときは、それぞれの言語の UI の表記（英語版なら `locale/en.py` の訳）を使います。
@@ -44,16 +45,17 @@ uv run --group build pyinstaller --noconfirm --clean fern.spec   # 単体バイ�
 - テストは HTTP を `httpx.MockTransport` で差し替えます。実際の API には接続しません。
 - 文言を追加・変更・削除したら `uv run pytest -q tests/test_i18n.py` を実行し、指摘された訳を `locale/en.py` に足すか消します。
 - 手元で動作を確かめるときは、`XDG_CONFIG_HOME` と `XDG_CACHE_HOME` を一時フォルダに向けます。ユーザーの `config.toml` を書き換えないためです。
-- TUI は `app.run_test()` を使い、画面を表示せずに確かめられます。
+- TUI は `app.run_test()` を使い、画面を表示せずに確かめられます。`FernApp(root)` には、`[environment]`（`minecraft` と `loader`）を書いた `fern.toml` のあるフォルダを渡します。
 
 ## リリース
 
-1. 変更をコミットします。
-2. `pyproject.toml` と `src/fern/__init__.py` の `__version__` を上げ、`uv lock` を実行して「Bump version to X.Y.Z」としてコミットします。
+1. 変更をコミットします。未リリースの変更は `git log --oneline $(git describe --tags --abbrev=0)..HEAD` で確認できます。
+2. `pyproject.toml` と `src/fern/__init__.py` の `__version__` を上げ、`uv lock` を実行して「Bump version to X.Y.Z」としてコミットします。機能追加はマイナー、修正だけならパッチを上げます。
 3. `main` を push してから、`vX.Y.Z` の注釈付きタグを push します。
-4. `.github/workflows/build.yml` が Linux・macOS・Windows のバイナリをビルドし、GitHub Release を作成します。
+4. `.github/workflows/build.yml` が Linux・macOS・Windows のバイナリをビルドし、GitHub Release を作成します（ノートは `--generate-notes` の自動生成）。
+5. リリースができたら `gh release edit vX.Y.Z --notes-file <file>` でノートを差し替えます。README と同じく**日英併記**にし、利用者の操作や表示が変わる点を冒頭に書きます（例: v0.5.0 では、既定の表示言語が OS のロケールに従うようになり、日本語以外のロケールでは英語表示になった）。続けて新機能・修正・更新方法（`fern self-update`）と Full Changelog のリンクを載せます。
+6. `gh release download vX.Y.Z -p fern-linux-x86_64` で取得したバイナリの `--version` を確かめます。前の版のバイナリから `fern self-update -y` で更新できることも確かめます（`XDG_CONFIG_HOME` / `XDG_CACHE_HOME` は一時フォルダに向けます）。
 
-- リリースノートには、利用者の操作や表示が変わる点を書きます（例: v0.5.0 から、既定の表示言語が OS のロケールに従うため、日本語以外のロケールでは英語表示になります）。
-- 未リリースの変更は `git log --oneline $(git describe --tags --abbrev=0)..HEAD` で確認できます。
+- macOS のジョブは、GitHub 側でランナーが割り当てられないまま 15 分ほどで取り消されることがあります（ログは空で、コードの問題ではありません）。その場合は `gh run rerun <run-id> --failed` で失敗したジョブだけを再実行すれば、続けてリリースが作られます。
 - `fern/__init__.py` の `main()` は、Windows の cp1252 対策として stdout と stderr を UTF-8 にしています。この処理は消さないでください。
 - コミットと push は、ユーザーに頼まれたときだけ行います。
