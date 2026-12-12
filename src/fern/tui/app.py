@@ -127,7 +127,8 @@ class FernApp(App):
         Binding("ctrl+p", "command_palette", tr('コマンドパレット'), show=False, priority=True,
                 tooltip=tr('コマンドパレットを開く')),
         Binding("question_mark", "help", tr('ヘルプ')),
-        Binding("slash,i", "focus_prompt", tr('入力'), show=False),
+        Binding("slash", "start_command", tr('コマンド'), show=False),
+        Binding("i", "focus_prompt", tr('入力'), show=False),
         Binding("escape", "escape", tr('戻る'), show=False),
         Binding("1", "show('installed')", tr('インストール済'), show=False),
         Binding("2", "show('results')", tr('検索結果'), show=False),
@@ -204,7 +205,7 @@ class FernApp(App):
         yield OptionList(id="suggest")
         with Horizontal(id="prompt-box", classes="panel"):
             yield Static("❯", id="prompt-mark")
-            yield PromptInput(id="prompt", placeholder=tr('Mod を検索…  / でコマンド  ? でヘルプ'))
+            yield PromptInput(id="prompt", select_on_focus=False, placeholder=tr('Mod を検索…  / でコマンド  ? でヘルプ'))
         yield Static(id="hints")
 
     def on_mount(self) -> None:
@@ -1176,6 +1177,17 @@ class FernApp(App):
 
     def action_focus_prompt(self) -> None:
         self.query_one("#prompt", Input).focus()
+
+    def action_start_command(self) -> None:
+        """Focus the prompt with "/" typed, so the command list opens right away.
+
+        Text already in the prompt is kept rather than overwritten.
+        """
+        prompt = self.query_one("#prompt", Input)
+        if not prompt.value:
+            prompt.value = "/"
+        prompt.cursor_position = len(prompt.value)
+        prompt.focus()
 
     def action_escape(self) -> None:
         sug = self.query_one("#suggest", OptionList)
