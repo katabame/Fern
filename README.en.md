@@ -81,6 +81,7 @@ fern                     # start the TUI (shows a setup screen if there's no fer
 ```
 
 - Type in the prompt and press Enter to search. Press Enter on a search result to add it (a confirmation screen lists the dependencies too)
+- Paste a Modrinth, CurseForge or Hangar page URL and press Enter to get just that project as the search result (`fern search <URL>` does the same)
 - `/` lists the commands, Tab completes them, and ↑↓ walks through your input history
 - Keys in the lists: `u` update / `U` update all / `c` check for updates / `v` pick a version / `d` remove / `p` pin / `Space` enable or disable / `o` open in browser / `?` help / `q` quit
 - `Ctrl+P` opens the command palette, where you can also change the theme

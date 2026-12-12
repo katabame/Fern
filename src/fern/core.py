@@ -38,10 +38,18 @@ _PREFIXES = {
     "mr": MODRINTH, "modrinth": MODRINTH, "cf": CURSEFORGE, "curseforge": CURSEFORGE, "hg": HANGAR, "hangar": HANGAR,
 }
 _URL_PATTERNS = [
-    (re.compile(r"modrinth\.com/(?:mod|plugin|datapack)/([^/?#]+)"), MODRINTH),
+    (re.compile(r"modrinth\.com/(?:mod|plugin|datapack|project)/([^/?#]+)"), MODRINTH),
     (re.compile(r"curseforge\.com/minecraft/mc-mods/([^/?#]+)"), CURSEFORGE),
     (re.compile(r"hangar\.papermc\.io/[^/?#]+/([^/?#]+)"), HANGAR),
 ]
+
+
+def _match_url(ref: str) -> tuple[str, str] | None:
+    """(source, slug or id) for a Modrinth / CurseForge / Hangar project URL."""
+    for pattern, source in _URL_PATTERNS:
+        if m := pattern.search(ref):
+            return source, m.group(1)
+    return None
 
 
 class FernError(Exception):
@@ -204,9 +212,14 @@ class Fern:
     # ------------------------------------------------------------------ search
 
     async def search(self, query: str, source: str | None = None, limit: int = 20) -> tuple[list[Project], list[str]]:
-        """Modrinth results first, then CurseForge (mods) or Hangar (plugins) results not already listed."""
+        """Modrinth results first, then CurseForge (mods) or Hangar (plugins) results not already listed.
+
+        A project URL is looked up directly instead, giving that one project.
+        """
         warnings: list[str] = []
         results: list[Project] = []
+        if url := _match_url(query.strip()):
+            return await self._lookup_url(query.strip(), *url)
         if source and (why := self._source_error(source)):
             return [], [why]
         if source in (None, MODRINTH):
@@ -233,6 +246,17 @@ class Fern:
             self._projects[(p.source, p.id)] = p
         return results, warnings
 
+    async def _lookup_url(self, url: str, source: str, ident: str) -> tuple[list[Project], list[str]]:
+        if why := self._source_error(source):
+            return [], [why]
+        try:
+            p = await self.project(source, ident)
+        except SourceError as e:
+            return [], [str(e)]
+        if not p:
+            return [], [tr('{ref} が見つかりません', ref=url)]
+        return [p], []
+
     async def project(self, source: str, project_id: str) -> Project | None:
         key = (source, project_id)
         if key not in self._projects:
@@ -246,14 +270,14 @@ class Fern:
     async def resolve(self, ref: str) -> tuple[Project, bool]:
         """Turn a user reference into a project. Returns (project, explicit_source)."""
         ref = ref.strip()
-        for pattern, source in _URL_PATTERNS:
-            if m := pattern.search(ref):
-                if why := self._source_error(source):
-                    raise FernError(why)
-                p = await self.project(source, m.group(1))
-                if not p:
-                    raise FernError(tr('{ref} が見つかりません', ref=ref))
-                return p, True
+        if url := _match_url(ref):
+            source, ident = url
+            if why := self._source_error(source):
+                raise FernError(why)
+            p = await self.project(source, ident)
+            if not p:
+                raise FernError(tr('{ref} が見つかりません', ref=ref))
+            return p, True
         if ":" in ref and (prefix := ref.split(":", 1)[0].lower()) in _PREFIXES:
             source, ident = _PREFIXES[prefix], ref.split(":", 1)[1]
             if why := self._source_error(source):

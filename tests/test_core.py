@@ -338,6 +338,39 @@ async def test_plugin_environment_does_not_use_curseforge(paper):
         await paper.resolve("cf:oldonly")
 
 
+@pytest.mark.parametrize("url", [
+    "https://modrinth.com/mod/alpha",
+    "https://modrinth.com/project/AAAA/versions",
+    "  modrinth.com/mod/alpha?tab=gallery  ",
+])
+async def test_search_looks_up_modrinth_url(fern, url):
+    REQUESTS.clear()
+    hits, warnings = await fern.search(url)
+    assert [(p.source, p.slug) for p in hits] == [("modrinth", "alpha")] and not warnings
+    assert not any(r.url.path in ("/v2/search", "/v1/mods/search") and "slug" not in r.url.params for r in REQUESTS)
+
+
+async def test_search_looks_up_curseforge_url(fern):
+    hits, warnings = await fern.search("https://www.curseforge.com/minecraft/mc-mods/oldonly/files/9001")
+    assert [(p.source, p.id) for p in hits] == [("curseforge", "777")] and not warnings
+
+
+async def test_search_reports_unknown_url(fern):
+    hits, warnings = await fern.search("https://modrinth.com/mod/nope")
+    assert not hits and warnings == ["https://modrinth.com/mod/nope が見つかりません"]
+
+
+async def test_search_looks_up_hangar_url(paper):
+    hits, warnings = await paper.search("https://hangar.papermc.io/dev/HangarOnly")
+    assert [(p.source, p.name) for p in hits] == [("hangar", "HangarOnly")] and not warnings
+
+
+async def test_search_rejects_url_from_unusable_source(paper):
+    hits, warnings = await paper.search("https://www.curseforge.com/minecraft/mc-mods/oldonly")
+    assert not hits and warnings == ["プラグイン環境では CurseForge は使えません"]
+    assert not any(r.url.host == "api.curseforge.com" for r in REQUESTS)
+
+
 async def test_cannot_migrate_between_mods_and_plugins(paper):
     with pytest.raises(FernError, match="切り替えられません"):
         await paper.plan_migration("1.21.1", "fabric")

@@ -213,6 +213,7 @@ class InitScreen(ModalScreen[dict | None]):
 HELP_SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
     (tr('プロンプト'), [
         (tr('テキスト + Enter'), tr('検索 (Modrinth → CurseForge / Hangar)')),
+        (tr('URL + Enter'), tr('Modrinth / CurseForge / Hangar のページの URL からそのプロジェクトを表示')),
         ("/", tr('コマンド一覧 (Tab で補完, ↑↓ で選択)')),
         ("↑ / ↓", tr('入力履歴')),
     ]),

@@ -741,6 +741,10 @@ EN: dict[str, str] = {
         'Prompt',
     'テキスト + Enter':
         'Text + Enter',
+    'URL + Enter':
+        'URL + Enter',
+    'Modrinth / CurseForge / Hangar のページの URL からそのプロジェクトを表示':
+        'Show the project behind a Modrinth / CurseForge / Hangar page URL',
     '検索 (Modrinth → CurseForge / Hangar)':
         'Search (Modrinth → CurseForge / Hangar)',
     'コマンド一覧 (Tab で補完, ↑↓ で選択)':
