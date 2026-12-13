@@ -15,6 +15,7 @@ uv run --group build pyinstaller --noconfirm --clean fern.spec   # 単体バイ�
 ## 構成
 
 - `src/fern/core.py`: `Fern` クラス。検索・解決・導入・更新・移行・同期・サーバー本体の管理といった処理の中心です。CLI と TUI の両方がここを呼びます。バージョンを選んだ切り替え（ダウングレード）は `mod_versions()` / `plan_switch()`（切り替え後に固定）と `server_builds()` / `server_build()` です。プロジェクトの URL（Modrinth・CurseForge・Hangar）は `_URL_PATTERNS` / `_match_url()` で判定します。`resolve()`（`add` など）も `search()` もこれを使い、`search()` は URL を受け取るとそのプロジェクトを直接引いて 1 件だけ返します。
+  - 通信の並列化: `plan_install()` は指定された Mod を並列で特定し、計画は指定順に組み立てます。`_expand_dependencies()` は依存を階層ごとに並列で問い合わせますが、何を足すかの判定は順番に行います（どのリクエストが先に終わっても同じ計画にするため）。`project()` は同じプロジェクトへの同時の問い合わせを `_project_lookups` で 1 回にまとめます。同時数は API が 8（`_sem`）、ダウンロードが 4 です。ダウンロードを 8 にすると回線の帯域で頭打ちになり、かえって遅くなりました（v0.6.1 で計測）。
 - `src/fern/manifest.py`: `fern.toml` の読み書きを担います（`Manifest`、`InstalledMod`、`ServerInstall`）。`[server]` は `[[mods]]` より前に書き出します。
 - `src/fern/models.py`: ローダーの一覧（`MOD_LOADERS` / `PLUGIN_LOADERS`）、`side`、ソースの略号（MR / CF / HG）を定義しています。
 - `src/fern/sources/`: Modrinth・CurseForge・Hangar のクライアントです。`compatible_loaders` はローダー間の互換関係（quilt→fabric、purpur→paper など）を表します。
@@ -46,6 +47,7 @@ uv run --group build pyinstaller --noconfirm --clean fern.spec   # 単体バイ�
 - テストは HTTP を `httpx.MockTransport` で差し替えます。実際の API には接続しません。
 - 文言を追加・変更・削除したら `uv run pytest -q tests/test_i18n.py` を実行し、指摘された訳を `locale/en.py` に足すか消します。
 - 手元で動作を確かめるときは、`XDG_CONFIG_HOME` と `XDG_CACHE_HOME` を一時フォルダに向けます。ユーザーの `config.toml` を書き換えないためです。
+- 速さを測るときは、`make_client()` の `event_hooks["request"]` でリクエスト数を数えながら、実際の API に対して時間を計ります。テストのモックは待ち時間なしで返るので、並列化の効果や同時実行の問題が見えません。同時実行に関わる変更のテストは、対策を外すと失敗することを確かめます。
 - TUI は `app.run_test()` を使い、画面を表示せずに確かめられます。`FernApp(root)` には、`[environment]`（`minecraft` と `loader`）を書いた `fern.toml` のあるフォルダを渡します。
 
 ## リリース
@@ -54,7 +56,7 @@ uv run --group build pyinstaller --noconfirm --clean fern.spec   # 単体バイ�
 2. `pyproject.toml` と `src/fern/__init__.py` の `__version__` を上げ、`uv lock` を実行して「Bump version to X.Y.Z」としてコミットします。機能追加はマイナー、修正だけならパッチを上げます。
 3. `main` を push してから、`vX.Y.Z` の注釈付きタグを push します。
 4. `.github/workflows/build.yml` が Linux・macOS・Windows のバイナリをビルドし、GitHub Release を作成します（ノートは `--generate-notes` の自動生成）。
-5. リリースができたら `gh release edit vX.Y.Z --notes-file <file>` でノートを差し替えます。README と同じく**日英併記**にし、利用者の操作や表示が変わる点を冒頭に書きます（例: v0.5.0 では、既定の表示言語が OS のロケールに従うようになり、日本語以外のロケールでは英語表示になった。v0.6.0 では、ソースから使うのに Python 3.15 以上が必要になった）。続けて新機能・修正・更新方法（`fern self-update`）と Full Changelog のリンクを載せます。
+5. リリースができたら `gh release edit vX.Y.Z --notes-file <file>` でノートを差し替えます。README と同じく**日英併記**にし、利用者の操作や表示が変わる点を冒頭に書きます（例: v0.5.0 では、既定の表示言語が OS のロケールに従うようになり、日本語以外のロケールでは英語表示になった。v0.6.0 では、ソースから使うのに Python 3.15 以上が必要になった）。変わる点がなければ冒頭の注意書きは省き、「操作や表示に変更はありません」と一文添えます（v0.6.1）。続けて新機能・修正・更新方法（`fern self-update`）と Full Changelog のリンクを載せます。
 6. `gh release download vX.Y.Z -p fern-linux-x86_64` で取得したバイナリの `--version` を確かめます。前の版のバイナリから `fern self-update -y` で更新できることも確かめます（`XDG_CONFIG_HOME` / `XDG_CACHE_HOME` は一時フォルダに向けます）。
 
 - macOS のジョブは、GitHub 側でランナーが割り当てられないまま 15 分ほどで取り消されることがあります（ログは空で、コードの問題ではありません）。その場合は `gh run rerun <run-id> --failed` で失敗したジョブだけを再実行すれば、続けてリリースが作られます。
