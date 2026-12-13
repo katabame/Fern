@@ -7,6 +7,7 @@ from pathlib import Path
 from rich.console import Console
 
 from fern import __version__
+from fern.completion import DIRS, INSTALLED, SHELLS
 from fern.config import Config
 
 # Loaded on first use, so `fern --help` or `fern config` doesn't pay for httpx,
@@ -434,7 +435,7 @@ def build_parser() -> argparse.ArgumentParser:
         epilog=tr('Mod ローダー: {items}\nサーバー (プラグイン): {items2}', items=', '.join(MOD_LOADERS), items2=', '.join(PLUGIN_LOADERS)),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    p.add_argument("-C", "--dir", default=".", help=tr('環境ディレクトリ (既定: カレント)'))
+    p.add_argument("-C", "--dir", default=".", help=tr('環境ディレクトリ (既定: カレント)')).complete = DIRS
     p.add_argument("-V", "--version", action="version", version=f"fern {__version__}")
     sub = p.add_subparsers(dest="command", metavar="<command>")
 
@@ -443,7 +444,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("-l", "--loader", choices=LOADERS, default="fabric",
                    help=tr('Mod ローダー、またはプラグイン用のサーバー (paper / velocity など)'))
     s.add_argument("-n", "--name")
-    s.add_argument("--mods-dir", help=tr('jar を置くフォルダ (既定: mods、サーバーなら plugins)'))
+    s.add_argument("--mods-dir", help=tr('jar を置くフォルダ (既定: mods、サーバーなら plugins)')).complete = DIRS
     s.add_argument("--side", choices=SIDES, help=tr('Mod 環境の用途。server ならクライアント専用 Mod を除外'))
 
     sub.add_parser("tui", help=tr('TUI を起動 (既定)'))
@@ -459,22 +460,22 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("-y", "--yes", action="store_true")
 
     s = sub.add_parser("remove", aliases=["rm"], help=tr('Mod を削除'))
-    s.add_argument("mods", nargs="+")
+    s.add_argument("mods", nargs="+").complete = INSTALLED
     s.add_argument("-y", "--yes", action="store_true")
 
     s = sub.add_parser("update", aliases=["up"], help=tr('Mod を更新'))
-    s.add_argument("mods", nargs="*")
+    s.add_argument("mods", nargs="*").complete = INSTALLED
     s.add_argument("-c", "--check", action="store_true", help=tr('確認のみ'))
     s.add_argument("-y", "--yes", action="store_true")
 
     for name, desc in (("pin", tr('バージョンを固定')), ("unpin", tr('固定を解除')), ("toggle", tr('有効/無効を切り替え'))):
-        sub.add_parser(name, help=desc).add_argument("mods", nargs="+")
+        sub.add_parser(name, help=desc).add_argument("mods", nargs="+").complete = INSTALLED
 
     s = sub.add_parser("versions", help=tr('Mod の公開バージョン一覧 (この環境で使えるもの)'))
-    s.add_argument("mod")
+    s.add_argument("mod").complete = INSTALLED
 
     s = sub.add_parser("switch", help=tr('Mod を指定バージョンに切り替え (ダウングレード)。省略時は一覧から選択'))
-    s.add_argument("mod")
+    s.add_argument("mod").complete = INSTALLED
     s.add_argument("version", nargs="?", help=tr('バージョン名またはバージョン ID'))
     s.add_argument("--no-pin", action="store_true", help=tr('切り替え後に固定しない'))
     s.add_argument("-y", "--yes", action="store_true")
@@ -506,6 +507,9 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("config", help=tr('設定の表示・変更'))
     s.add_argument("key", nargs="?", choices=["curseforge-key", "prerelease", "auto-update", "language"])
     s.add_argument("value", nargs="?", help="prerelease / auto-update: on|off, language: ja|en|auto")
+
+    s = sub.add_parser("completion", help=tr('シェルの補完スクリプトを出力 (bash / zsh / fish / powershell)'))
+    s.add_argument("shell", choices=SHELLS)
     return p
 
 
@@ -517,6 +521,11 @@ def main(argv: list[str] | None = None) -> None:
     args.command = ALIASES.get(args.command, args.command)
     if getattr(sys, "frozen", False):
         selfupdate.cleanup()
+    if args.command == "completion":
+        from fern.completion import script
+
+        sys.stdout.write(script(args.shell, build_parser()))
+        return
     if args.command in (None, "tui"):
         run_tui(Path(args.dir).resolve())
         return

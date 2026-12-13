@@ -107,6 +107,17 @@ fern sync                          # fern.toml にあって手元にない jar �
 fern -C path/to/instance list      # 別のディレクトリを対象にする
 ```
 
+#### Tab 補完
+
+`fern completion <shell>` で、シェルの補完スクリプトを出力します。シェルの設定ファイルに次の 1 行を足すと、コマンド・オプション・選択肢（ローダー名など）が Tab で補完されます。`remove` / `update` / `pin` / `unpin` / `toggle` / `versions` / `switch` では、導入済みの Mod 名も補完されます（`fern.toml` を直接読むので、Tab を押しても Fern は起動しません）。
+
+```sh
+eval "$(fern completion bash)"                       # bash: ~/.bashrc
+eval "$(fern completion zsh)"                        # zsh: ~/.zshrc (compinit の後)
+fern completion fish | source                        # fish: ~/.config/fish/config.fish
+fern completion powershell | Out-String | Invoke-Expression   # PowerShell: $PROFILE
+```
+
 ## バージョンの切り替え
 
 `fern migrate <version> [-l loader]`（TUI では `/migrate <version> [loader]`）を実行すると、次のように切り替わります。

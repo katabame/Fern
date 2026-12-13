@@ -109,6 +109,17 @@ fern sync                          # download jars listed in fern.toml but missi
 fern -C path/to/instance list      # work on another directory
 ```
 
+#### Tab completion
+
+`fern completion <shell>` prints a completion script for your shell. Add one of these lines to your shell's startup file and Tab completes commands, options and choices such as loader names. `remove` / `update` / `pin` / `unpin` / `toggle` / `versions` / `switch` also complete the installed mods (read straight from `fern.toml`, so pressing Tab doesn't start Fern).
+
+```sh
+eval "$(fern completion bash)"                       # bash: ~/.bashrc
+eval "$(fern completion zsh)"                        # zsh: ~/.zshrc (after compinit)
+fern completion fish | source                        # fish: ~/.config/fish/config.fish
+fern completion powershell | Out-String | Invoke-Expression   # PowerShell: $PROFILE
+```
+
 ## Migrating to another version
 
 `fern migrate <version> [-l loader]` (TUI: `/migrate <version> [loader]`) switches a setup like this:

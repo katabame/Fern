@@ -739,6 +739,8 @@ EN: dict[str, str] = {
         'Create',
     'プロンプト':
         'Prompt',
+    'シェルの補完スクリプトを出力 (bash / zsh / fish / powershell)':
+        'Print a shell completion script (bash / zsh / fish / powershell)',
     'テキスト + Enter':
         'Text + Enter',
     'URL + Enter':
