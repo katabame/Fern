@@ -24,6 +24,7 @@ class Config:
     allow_prerelease: bool = False
     auto_update: bool = False  # standalone binary: install new Fern releases at TUI start
     language: str | None = None  # "ja" / "en"; None = follow the OS locale
+    server_memory: str | None = None  # `fern server start`: -Xms / -Xmx, e.g. "4G"
 
     @classmethod
     def load(cls) -> Config:
@@ -35,6 +36,7 @@ class Config:
             cfg.allow_prerelease = bool(data.get("allow_prerelease", False))
             cfg.auto_update = bool(data.get("auto_update", False))
             cfg.language = data.get("language") if data.get("language") in ("ja", "en") else None
+            cfg.server_memory = data.get("server_memory") or None
         env_key = os.environ.get("FERN_CURSEFORGE_API_KEY") or os.environ.get("CURSEFORGE_API_KEY")
         if env_key:
             cfg.curseforge_api_key = env_key
@@ -48,6 +50,8 @@ class Config:
             data["curseforge_api_key"] = self.curseforge_api_key
         if self.language:
             data["language"] = self.language
+        if self.server_memory:
+            data["server_memory"] = self.server_memory
         path.write_text(tomli_w.dumps(data), "utf-8")
         path.chmod(0o600)
         return path

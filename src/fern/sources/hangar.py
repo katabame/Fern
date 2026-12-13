@@ -24,6 +24,9 @@ def supports(loader: str) -> bool:
     return loader in PLATFORMS
 
 
+SORTS = {"downloads": "-downloads", "updated": "-updated", "newest": "-newest"}  # relevance: Hangar's default
+
+
 class Hangar:
     name = HANGAR
     label = "Hangar"
@@ -44,11 +47,15 @@ class Hangar:
 
     # --- projects -------------------------------------------------------
 
-    async def search(self, query: str, minecraft: str | None, loader: str | None, limit: int = 20) -> list[Project]:
+    async def search(
+        self, query: str, minecraft: str | None, loader: str | None, limit: int = 20, sort: str = "relevance"
+    ) -> list[Project]:
         platform = PLATFORMS.get(loader or "")
         if loader and not platform:
             return []
         params: dict[str, Any] = {"q": query, "limit": limit}
+        if order := SORTS.get(sort):
+            params["sort"] = order
         if platform:
             params["platform"] = platform
             if minecraft and platform in MC_VERSIONED:
@@ -134,6 +141,7 @@ class Hangar:
             game_versions=(v.get("platformDependencies") or {}).get(platform, []),
             loaders=[platform.lower()],
             dependencies=deps,
+            changelog=v.get("description") or "",
         )
 
     # --- hashes ---------------------------------------------------------

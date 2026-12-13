@@ -43,7 +43,7 @@ class Command:
 
 def _values(action: argparse.Action) -> list[str]:
     if tag := getattr(action, "complete", None):
-        return [tag]
+        return [tag] if isinstance(tag, str) else list(tag)  # a tag, or words to offer without restricting
     return [str(c) for c in action.choices or ()]
 
 

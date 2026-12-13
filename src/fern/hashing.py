@@ -25,6 +25,10 @@ def sha256_file(path: Path) -> str:
     return _digest(path, "sha256")
 
 
+def sha512_file(path: Path) -> str:
+    return _digest(path, "sha512")
+
+
 def murmur2(data: bytes, seed: int = 1) -> int:
     length = len(data)
     h = (seed ^ length) & _MASK

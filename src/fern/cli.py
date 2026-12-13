@@ -15,15 +15,17 @@ from fern.config import Config
 lazy import asyncio
 lazy from rich.prompt import Confirm, IntPrompt
 lazy from rich.table import Table
-lazy from fern import selfupdate, settings
-lazy from fern.core import UNAVAILABLE_ACTIONS, Fern, FernError, MigrationPlan, Plan, init_environment
+lazy from fern import selfupdate, settings, views
+lazy from fern import server as server_sw
+lazy from fern import mrpack
+lazy from fern.core import UNAVAILABLE_ACTIONS, Fern, FernError, MigrationPlan, Plan, init_environment, split_filters
 lazy from fern.sources import SourceError, make_client
 lazy from fern.sources.modrinth import Modrinth
 lazy from fern.tui.app import run_tui
 from fern.manifest import MANIFEST_NAME, Manifest, ManifestError, find_manifest
 from fern.models import (
-    CURSEFORGE, HANGAR, LOADERS, MOD_LOADERS, MODRINTH, PLUGIN_LOADERS, SIDE_FOR, SIDE_LABEL, SIDES, SOURCE_SHORT, content_label,
-    human_count, human_size,
+    CATEGORIES, CURSEFORGE, HANGAR, KIND_SHORT, KINDS, LOADERS, kind_label, MOD_LOADERS, MODRINTH, PLUGIN_LOADERS, SIDE_FOR, SIDE_LABEL, SIDES, SORTS,
+    SOURCE_SHORT, content_label, human_count, human_size,
 )
 from fern.i18n import tr
 
@@ -201,6 +203,20 @@ async def _server(fern: Fern, args: argparse.Namespace) -> int:
         console.print(tr('[green]✓[/] {server_line} に切り替えました', server_line=_server_line(installed)))
         return 0
 
+    if action == "start":
+        argv, applied = fern.server_start(args.memory)
+        if fern.needs_eula():
+            console.print(tr('Minecraft サーバーの起動には EULA への同意が必要です: [cyan]{url}[/]', url=server_sw.EULA_URL))
+            if not (args.accept_eula or Confirm.ask(tr('EULA に同意しますか? (eula.txt を eula=true にします)'), default=False)):
+                return 1
+            fern.accept_eula()
+        if (args.memory or fern.config.server_memory) and not applied:
+            console.print(tr('[yellow]![/] {software} のメモリは user_jvm_args.txt で設定します (-Xmx4G など)', software=current.software))
+        console.print(tr('起動: [cyan]{command}[/]  [dim](停止は stop または Ctrl+C)[/]', command=" ".join(argv)))
+        code = server_sw.run_foreground(argv, fern.manifest.root)
+        console.print(tr('[dim]サーバーが終了しました (終了コード {code})[/]', code=code))
+        return code
+
     if action == "remove":
         if not current:
             err.print(tr('サーバー本体は管理されていません'))
@@ -234,8 +250,8 @@ async def _server(fern: Fern, args: argparse.Namespace) -> int:
     console.print(tr('[green]✓[/] {server_line} を導入しました', server_line=_server_line(installed)))
     if installed.launch:
         console.print(tr('起動: [cyan]{launch}[/]', launch=installed.launch))
-    if action == "install" and installed.software not in ("velocity", "waterfall", "bungeecord"):
-        console.print(tr('[dim]初回起動後、Minecraft の EULA に同意する場合は eula.txt を eula=true にしてください[/]'))
+    if action == "install":
+        console.print(tr('[dim]`fern server start` で起動できます (初回は Minecraft の EULA への同意を確認します)[/]'))
     return 0
 
 
@@ -258,6 +274,43 @@ async def _self_update(args: argparse.Namespace) -> int:
     return 0
 
 
+def _file_safe(name: str) -> str:
+    return "".join(c if c.isalnum() or c in "-_." else "-" for c in name).strip("-") or "pack"
+
+
+async def _import(root: Path, args: argparse.Namespace) -> int:
+    """`fern import`: into the environment here, or a new one made for the pack."""
+    pack = Path(args.pack).resolve()
+    info = mrpack.read_info(pack)
+    console.print(f"[bold]{info.name}[/] {info.version}  [dim]{info.minecraft} / {info.loader} · {tr('{n} ファイル', n=len(info.files))}[/]")
+    if info.summary:
+        console.print(f"[dim]{info.summary}[/]")
+    path = find_manifest(root)
+    if path:
+        manifest = Manifest.load(path)
+        console.print(tr('[dim]{path} に取り込みます[/]', path=path))
+    else:
+        manifest = None
+        console.print(tr('[dim]{root} に新しい環境を作成して取り込みます[/]', root=root))
+    if not args.yes and not Confirm.ask(tr('取り込みますか?'), default=True):
+        return 1
+    if manifest is None:
+        manifest = init_environment(root, info.name, info.minecraft, info.loader, None, args.side)
+    async with Fern(manifest) as fern:
+        res = await fern.import_mrpack(pack, lambda m: console.print(f"  [dim]{m}[/]"))
+    for e in res.errors:
+        err.print(f"[red]✗[/] {e}")
+    if res.skipped:
+        console.print(tr('[dim]{SIDE_LABEL}環境では使わないファイル {n} 件を除きました[/]', SIDE_LABEL=SIDE_LABEL[manifest.side], n=len(res.skipped)))
+    if res.backup:
+        console.print(tr('[dim]上書きしたファイルの元の内容: {backup}[/]', backup=res.backup))
+    added = len(res.scan.added) if res.scan else 0
+    console.print(tr('[green]✓[/] ダウンロード {downloaded} 件 · 同梱ファイル {overrides} 件 · Fern の管理対象に {added} 件', downloaded=res.downloaded, overrides=res.overrides, added=added))
+    for u in res.scan.unknown if res.scan else []:
+        console.print(tr('[yellow]?[/] {u} [dim](どのソースでも識別できないため管理対象外)[/]', u=u))
+    return 1 if res.errors else 0
+
+
 async def run(args: argparse.Namespace) -> int:
     root = Path(args.dir).resolve()
     cmd = args.command
@@ -276,6 +329,9 @@ async def run(args: argparse.Namespace) -> int:
 
     if cmd == "self-update":
         return await _self_update(args)
+
+    if cmd == "import":
+        return await _import(root, args)
 
     if cmd == "config":
         cfg = Config.load()
@@ -300,7 +356,10 @@ async def run(args: argparse.Namespace) -> int:
                 t.add_column(col)
             for m in manifest.mods:
                 flags = " ".join(
-                    s for s, on in (("[cyan]pin[/]", m.pinned), ("[dim]dep[/]", m.dependency), ("[red]off[/]", m.disabled)) if on
+                    s for s, on in (
+                        (f"[magenta]{KIND_SHORT.get(m.kind or '', '')}[/]", bool(m.kind)),
+                        ("[cyan]pin[/]", m.pinned), ("[dim]dep[/]", m.dependency), ("[red]off[/]", m.disabled),
+                    ) if on
                 )
                 t.add_row(m.name, m.version, SOURCE_SHORT.get(m.source, "?"), flags)
             console.print(t)
@@ -309,12 +368,17 @@ async def run(args: argparse.Namespace) -> int:
 
         if cmd == "search":
             source = {"mr": MODRINTH, "cf": CURSEFORGE, "hg": HANGAR}.get(args.source or "")
-            hits, warnings = await fern.search(" ".join(args.query), source, args.limit)
+            f = split_filters(" ".join(args.query))
+            sort, category, kind = args.sort or f.sort, args.category or f.category, args.type or f.kind
+            if not f.query and sort == "relevance" and not (category or kind):
+                console.print(tr('[yellow]検索する語か、--sort / --category / --type を指定してください[/]'))
+                return 2
+            hits, warnings = await fern.search(f.query, source, args.limit, sort, category, kind)
             # Fixed widths for the short columns: when the row is wider than the terminal,
             # Rich otherwise shrinks them to nothing to make room for the summary.
             t = Table(box=None, header_style="bold dim", expand=True)
             t.add_column("src", width=3, no_wrap=True)
-            t.add_column(fern.label, ratio=2, no_wrap=True, overflow="ellipsis")
+            t.add_column(kind_label(kind, fern.loader) if kind else fern.label, ratio=2, no_wrap=True, overflow="ellipsis")
             t.add_column("slug", ratio=1, no_wrap=True, overflow="ellipsis")
             t.add_column("DL", width=6, no_wrap=True, justify="right")
             t.add_column(tr('概要'), ratio=4, no_wrap=True, overflow="ellipsis")
@@ -327,7 +391,10 @@ async def run(args: argparse.Namespace) -> int:
             return 0
 
         if cmd == "add":
-            return await _apply(fern, await fern.plan_install(args.mods), args.yes)
+            plan = await fern.plan_install(args.mods, args.type)
+            if hint := views.datapack_hint(manifest.datapacks_dir, [c.project.kind for c in plan.changes]):
+                console.print(hint)
+            return await _apply(fern, plan, args.yes)
 
         if cmd == "update":
             plan = await fern.plan_updates(args.mods or None)
@@ -379,6 +446,29 @@ async def run(args: argparse.Namespace) -> int:
                         console.print(f"[red]-[/] {m.name}")
             return 0
 
+        if cmd == "changelog":
+            if args.mods:
+                targets = [(k, None) for k in args.mods]
+            else:
+                plan = await fern.plan_updates()
+                targets = [(c.old.slug, c.file) for c in plan.changes if c.kind == "update" and c.old]
+                if not targets:
+                    console.print(tr('[green]✓[/] すべて最新です'))
+                    return 0
+            for i, (mod, files) in enumerate(await asyncio.gather(*(fern.changelog(k, t) for k, t in targets))):
+                if i:
+                    console.rule(style="dim")
+                for r in views.changelog_renderables(mod, files):
+                    console.print(r)
+            return 0
+
+        if cmd == "why":
+            mod, chains = fern.why(args.mod)
+            needs = [d for pid in mod.depends_on if (d := manifest.by_project(pid))]
+            for line in views.why_lines(mod, chains, needs):
+                console.print(line)
+            return 0
+
         if cmd in ("pin", "unpin"):
             for k in args.mods:
                 m = fern.set_pinned(k, cmd == "pin")
@@ -400,6 +490,31 @@ async def run(args: argparse.Namespace) -> int:
                 console.print(tr('[green]✓[/] 用途を {side} にしました', side=SIDE_FOR[fern.side]))
             for m, why in conflicts:
                 console.print(tr('[yellow]![/] {name} は{why}です [dim](`fern remove {slug}` で削除)[/]', name=m.name, why=why, slug=m.slug))
+            return 0
+
+        if cmd == "export":
+            dest = Path(args.output or f"{_file_safe(manifest.name)}-{args.pack_version}.mrpack").resolve()
+            res = await fern.export_mrpack(dest, args.pack_version, args.include)
+            for m, why in res.left_out:
+                console.print(tr('[yellow]![/] {name} は含めませんでした ({why})', name=m.name, why=why))
+            console.print(tr('[green]✓[/] {path} を書き出しました [dim](ダウンロード {files} 件 · 同梱 {overrides} 件)[/]', path=res.path, files=res.files, overrides=res.overrides))
+            return 0
+
+        if cmd == "undo":
+            if args.list:
+                for line in views.history_lines(fern.history.entries()):
+                    console.print(line)
+                return 0
+            entries = fern.history.entries()
+            if not entries:
+                console.print(tr('[dim]元に戻せる変更はありません[/]'))
+                return 1
+            for line in views.undo_preview(*entries[0]):
+                console.print(line)
+            if not args.yes and not Confirm.ask(tr('この変更を元に戻しますか?'), default=True):
+                return 1
+            for line in views.undo_result_lines(fern.undo()):
+                console.print(line)
             return 0
 
         if cmd == "scan":
@@ -451,13 +566,17 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("list", aliases=["ls"], help=tr('インストール済み Mod の一覧'))
 
     s = sub.add_parser("search", aliases=["s"], help=tr('Mod を検索 (Modrinth → CurseForge)'))
-    s.add_argument("query", nargs="+")
+    s.add_argument("query", nargs="*")
     s.add_argument("-s", "--source", choices=["mr", "cf", "hg"])
     s.add_argument("-n", "--limit", type=int, default=15)
+    s.add_argument("--sort", choices=SORTS, help=tr('並び順 (既定: relevance)'))
+    s.add_argument("--category", metavar="CATEGORY", help=tr('Modrinth のカテゴリで絞り込む (例: optimization)')).complete = CATEGORIES
+    s.add_argument("-t", "--type", choices=KINDS, help=tr('リソースパック・シェーダー・データパックを検索 (Modrinth)'))
 
     s = sub.add_parser("add", aliases=["install", "i"], help=tr('Mod を追加 (slug / 名前 / URL / mr:slug / cf:slug)'))
     s.add_argument("mods", nargs="+")
     s.add_argument("-y", "--yes", action="store_true")
+    s.add_argument("-t", "--type", choices=KINDS, help=tr('リソースパック・シェーダー・データパックを追加 (Modrinth)'))
 
     s = sub.add_parser("remove", aliases=["rm"], help=tr('Mod を削除'))
     s.add_argument("mods", nargs="+").complete = INSTALLED
@@ -470,6 +589,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     for name, desc in (("pin", tr('バージョンを固定')), ("unpin", tr('固定を解除')), ("toggle", tr('有効/無効を切り替え'))):
         sub.add_parser(name, help=desc).add_argument("mods", nargs="+").complete = INSTALLED
+
+    s = sub.add_parser("changelog", help=tr('更新内容を表示 (引数なしで、更新がある Mod すべて)'))
+    s.add_argument("mods", nargs="*").complete = INSTALLED
+
+    s = sub.add_parser("why", help=tr('その Mod を必要としている Mod を表示'))
+    s.add_argument("mod").complete = INSTALLED
 
     s = sub.add_parser("versions", help=tr('Mod の公開バージョン一覧 (この環境で使えるもの)'))
     s.add_argument("mod").complete = INSTALLED
@@ -493,8 +618,25 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("side", nargs="?", choices=[*SIDES, "none"])
 
     s = sub.add_parser("server", help=tr('サーバー本体 (Paper / Fabric / Forge など) の状態・導入・更新'))
-    s.add_argument("action", nargs="?", choices=["status", "install", "update", "versions", "switch", "remove"])
+    s.add_argument("action", nargs="?", choices=["status", "install", "update", "versions", "switch", "start", "remove"])
     s.add_argument("build", nargs="?", help=tr('switch: 切り替え先のビルド (省略時は一覧から選択)'))
+    s.add_argument("-y", "--yes", action="store_true")
+    s.add_argument("-m", "--memory", help=tr('start: 割り当てるメモリ (例: 4G。既定は設定の server-memory)'))
+    s.add_argument("--accept-eula", action="store_true", help=tr('start: Minecraft の EULA に同意して起動'))
+
+    s = sub.add_parser("import", help=tr('Modrinth のモッドパック (.mrpack) を取り込む (環境がなければ作成)'))
+    s.add_argument("pack")
+    s.add_argument("--side", choices=list(SIDES), help=tr('新しく作る環境の種類 (client / server)'))
+    s.add_argument("-y", "--yes", action="store_true")
+
+    s = sub.add_parser("export", help=tr('この環境を Modrinth のモッドパック (.mrpack) に書き出す'))
+    s.add_argument("-o", "--output", help=tr('出力先 (既定: <名前>-<版>.mrpack)'))
+    s.add_argument("--pack-version", default="1.0.0", help=tr('パックの版 (既定: 1.0.0)'))
+    s.add_argument("-i", "--include", action="append", default=[], metavar="PATH",
+                   help=tr('一緒に同梱するファイル・フォルダ (例: config。複数指定可)')).complete = DIRS
+
+    s = sub.add_parser("undo", help=tr('直前の変更を元に戻す'))
+    s.add_argument("--list", action="store_true", help=tr('元に戻せる変更の一覧'))
     s.add_argument("-y", "--yes", action="store_true")
 
     sub.add_parser("scan", help=tr('mods / plugins フォルダ内の未登録 jar を識別して取り込む'))
@@ -505,8 +647,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("-y", "--yes", action="store_true")
 
     s = sub.add_parser("config", help=tr('設定の表示・変更'))
-    s.add_argument("key", nargs="?", choices=["curseforge-key", "prerelease", "auto-update", "language"])
-    s.add_argument("value", nargs="?", help="prerelease / auto-update: on|off, language: ja|en|auto")
+    s.add_argument("key", nargs="?", choices=settings.KEYS)
+    s.add_argument("value", nargs="?", help="prerelease / auto-update: on|off, language: ja|en|auto, server-memory: 4G|none")
 
     s = sub.add_parser("completion", help=tr('シェルの補完スクリプトを出力 (bash / zsh / fish / powershell)'))
     s.add_argument("shell", choices=SHELLS)

@@ -5,16 +5,18 @@
 ターミナルで Minecraft の Mod 環境やサーバーのプラグイン環境を管理するツールです。btop 風のパネル UI と、Claude Code 風のプロンプト（スラッシュコマンド補完つき）で操作します。画面の表示は日本語と英語に対応しています（[詳しく](#表示言語)）。
 
 - **入手先**: Modrinth を優先し、見つからないときや対応ファイルがないときだけ CurseForge（Mod）や Hangar（プラグイン）を使います
-- **依存関係**: 必須の依存 Mod を自動で追加し、不要になった依存は削除時に提案します
-- **更新**: 一括チェックと更新。バージョンの固定 (pin) もできます。更新で勝手にダウングレードすることはありません
+- **依存関係**: 必須の依存 Mod を自動で追加し、不要になった依存は削除時に提案します。ある Mod がなぜ入っているかは `fern why` で確かめられます
+- **更新**: 一括チェックと更新。更新内容（変更履歴）も確認でき、バージョンの固定 (pin) もできます。更新で勝手にダウングレードすることはありません
 - **ダウングレード**: Mod・プラグイン・サーバー本体を、公開バージョンの一覧から選んで入れ替えられます（[詳しく](#特定のバージョンに戻すダウングレード)）
 - **バージョン切り替え**: Minecraft のバージョンやローダーを後から変更できます。Mod は切り替え先に合うファイルに入れ替わり、失敗したら自動で元に戻ります
 - **既存環境の取り込み**: `mods/` にある jar を、SHA-1 (Modrinth) と fingerprint (CurseForge) で識別します
-- **共有**: `fern.toml` を配れば、`fern sync` で同じ環境を再現できます
+- **共有**: `fern.toml` を配れば、`fern sync` で同じ環境を再現できます。Modrinth のモッドパック（.mrpack）の取り込みと書き出しもできます（[詳しく](#モッドパックmrpack)）
+- **元に戻す**: 追加・更新・削除などの変更を、`fern undo` で 1 つずつ取り消せます（[詳しく](#変更を元に戻す)）
+- **リソースパック・シェーダー・データパック**: Mod と同じように Modrinth から追加・更新できます（[詳しく](#リソースパックシェーダーデータパック)）
 - 対応ローダー: Fabric / Forge / NeoForge / Quilt（Quilt 環境では Fabric 用 Mod も対象になります）
 - **サーバープラグイン**: Paper / Purpur / Folia / Spigot / Bukkit / Sponge / Velocity / BungeeCord / Waterfall（[詳しく](#サーバープラグイン)）
 - **サーバー用 Mod 環境**: クライアント専用の Mod を除外できます（[詳しく](#サーバー用の-mod-環境)）
-- **サーバー本体**: Paper / Fabric / Forge などのサーバー本体も導入・更新できます（[詳しく](#サーバー本体の管理)）
+- **サーバー本体**: Paper / Fabric / Forge などのサーバー本体も導入・更新・起動できます（[詳しく](#サーバー本体の管理)）
 
 ## インストール
 
@@ -82,6 +84,7 @@ fern                     # TUI を起動 (fern.toml がなければ初期設定�
 
 - プロンプトに文字を入力して Enter → 検索。検索結果で Enter → 追加（依存を含む確認画面が出ます）
 - Modrinth・CurseForge・Hangar のページの URL を貼って Enter → そのプロジェクトだけを検索結果に表示します（`fern search <URL>` も同じ）
+- 検索語に `sort:downloads`（並び順: `downloads` / `updated` / `newest`）、`cat:optimization`（Modrinth のカテゴリ）、`type:shader`（`resourcepack` / `shader` / `datapack`）を加えると絞り込めます
 - `/` でコマンド一覧を表示し、Tab で補完します。↑↓ で入力履歴をたどれます
 - 一覧でのキー: `u` 更新 / `U` 全更新 / `c` 更新確認 / `v` バージョンを選んで切り替え / `d` 削除 / `p` 固定 / `Space` 有効・無効 / `o` ブラウザで開く / `?` ヘルプ / `q` 終了
 - `Ctrl+P` でコマンドパレットを開き、テーマも変更できます
@@ -91,10 +94,14 @@ fern                     # TUI を起動 (fern.toml がなければ初期設定�
 ```sh
 fern init -m 1.21.1 -l fabric      # 環境を作成
 fern search sodium                 # 検索
+fern search --category optimization --sort downloads   # カテゴリで絞り込み、ダウンロード数順に
 fern add sodium iris cf:jei        # 追加 (slug / 名前 / URL / mr:x / cf:x)
 fern list
 fern update --check                # 更新の確認だけ
+fern changelog                     # 更新がある Mod の更新内容 (fern changelog sodium で個別に)
 fern update -y                     # すべて更新
+fern why fabric-api                # その Mod を必要としている Mod
+fern undo                          # 直前の変更を元に戻す
 fern remove iris
 fern pin sodium | fern unpin sodium
 fern versions sodium               # この環境で使えるバージョンの一覧
@@ -109,7 +116,7 @@ fern -C path/to/instance list      # 別のディレクトリを対象にする
 
 #### Tab 補完
 
-`fern completion <shell>` で、シェルの補完スクリプトを出力します。シェルの設定ファイルに次の 1 行を足すと、コマンド・オプション・選択肢（ローダー名など）が Tab で補完されます。`remove` / `update` / `pin` / `unpin` / `toggle` / `versions` / `switch` では、導入済みの Mod 名も補完されます（`fern.toml` を直接読むので、Tab を押しても Fern は起動しません）。
+`fern completion <shell>` で、シェルの補完スクリプトを出力します。シェルの設定ファイルに次の 1 行を足すと、コマンド・オプション・選択肢（ローダー名など）が Tab で補完されます。`remove` / `update` / `pin` / `unpin` / `toggle` / `versions` / `switch` / `changelog` / `why` では、導入済みの Mod 名も補完されます（`fern.toml` を直接読むので、Tab を押しても Fern は起動しません）。
 
 ```sh
 eval "$(fern completion bash)"                       # bash: ~/.bashrc
@@ -149,6 +156,73 @@ fern server switch 1.21.4-230     # ビルドを直接指定
 - 必要な依存が足りなくなる場合は、一緒に追加します
 - サーバー本体は固定されないので、新しいビルドがあれば引き続き `↑` で知らせます。置き換えた古い本体は `.fern/backups/` に移ります
 - 一覧は新しい順で、サーバー本体は最大 100 件、Hangar のプラグインは最新 25 件とリリース版 25 件です
+
+## 更新内容と依存関係の確認
+
+```sh
+fern changelog              # 更新がある Mod すべての更新内容（TUI では /changelog）
+fern changelog sodium       # 1 つだけ（入っている版より新しいものを最大 10 版）
+fern why fabric-api         # その Mod を必要としている Mod（TUI では /why fabric-api）
+```
+
+- `changelog` は、入っている版から `update` で入る版までの更新内容を新しい順に表示します。CurseForge の更新内容は HTML をテキストにして表示します
+- TUI では、更新がある Mod を一覧で選ぶと、詳細パネルに更新内容が出ます
+- `why` は、依存をたどって手動で追加した Mod まで表示します。どの Mod からも必要とされていない依存は、削除できることを知らせます
+
+## 変更を元に戻す
+
+追加・更新・削除・無効化・固定・切り替え・`migrate`・`scan`・サーバー本体の導入など、環境を変える操作の前の状態を `.fern/history/` に記録します。`fern undo`（TUI では `/undo`）で、直前の変更から 1 つずつ元に戻せます。
+
+```sh
+fern undo --list            # 元に戻せる変更の一覧（TUI では /undo list）
+fern undo                   # 直前の変更を確認して元に戻す
+```
+
+- 記録は最新の 20 件までです。jar はハードリンクで残すため、ほとんど容量を使いません
+- 元に戻すときに不要になるファイル（変更で追加された jar など）は、削除せずに `.fern/backups/` へ移します
+- 対象は Fern が管理するファイル（Mod・プラグイン・パック・サーバー本体の jar など）と `fern.toml` です。Forge のインストーラーが作るライブラリや、設定ファイルは戻りません
+
+## リソースパック・シェーダー・データパック
+
+Modrinth のリソースパック・シェーダー・データパックも、Mod と同じように追加・更新・削除できます（CurseForge と Hangar には対応していません）。
+
+```sh
+fern search -t shader complementary          # 種類を指定して検索（TUI では type:shader complementary）
+fern add faithful-32x complementary-reimagined   # リソースパックとシェーダーは自動で判別
+fern add -t datapack terralith               # データパックは種類の指定が必要（TUI では /add type:datapack terralith）
+```
+
+| 種類 | 置き場所 |
+|---|---|
+| リソースパック | `resourcepacks/` |
+| シェーダー | `shaderpacks/`（Iris などのシェーダーローダーが必要です） |
+| データパック | サーバーでは `world/datapacks/`（`server.properties` の `level-name` に従います）、クライアントでは `datapacks/` |
+
+- データパックは Modrinth 上では Mod と同じプロジェクトとして公開されていることが多いため、`-t datapack` を付けて追加します。`https://modrinth.com/datapack/...` の URL なら指定は不要です
+- クライアントにはワールドが複数あるため、データパックは `datapacks/` に置きます。ワールドの `datapacks` フォルダにコピーするか、`fern.toml` の `datapacks_dir` を書き換えてください
+- リソースパックとシェーダーはクライアント用です。プラグイン環境とサーバー用の環境には追加できません
+- `fern scan` は `resourcepacks/` と `shaderpacks/` にある Modrinth のパックも取り込みます
+- 一覧では `rp`（リソースパック）・`shader`・`dp`（データパック）の印が付きます
+
+## モッドパック（.mrpack）
+
+Modrinth のモッドパック形式（`.mrpack`）を取り込んだり、環境を書き出したりできます。
+
+```sh
+fern import pack.mrpack              # 取り込む（TUI では /import pack.mrpack）
+fern -C path/to/new import pack.mrpack --side server   # 新しいフォルダに、サーバー用の環境として作成
+fern export                          # 書き出す（TUI では /export）
+fern export -i config -o mypack.mrpack --pack-version 1.2.0   # config フォルダも同梱
+```
+
+- **取り込み**: `fern.toml` がなければ、パックの Minecraft のバージョンとローダーで環境を作ります。既存の環境に取り込む場合は、バージョンとローダーが一致している必要があります
+  - ファイルはハッシュで検証してダウンロードし、`overrides/` の中身（設定ファイルなど）をコピーします。上書きされるファイルは `.fern/backups/` に退避します
+  - その後 `fern scan` と同じ方法で識別し、Mod・リソースパック・シェーダー・データパックを Fern の管理対象にします
+  - 用途（`side`）が決まっている環境では、その用途で使わないファイルを除きます
+  - 取り込み全体を `fern undo` で 1 回で元に戻せます（コピーした設定ファイルは残ります）
+- **書き出し**: Modrinth で配布されているファイルはダウンロード先として記録し、CurseForge のファイルや `-i` で指定したファイルはパックに同梱します。無効化した Mod は含めません
+  - ローダーのバージョンは、サーバー本体を管理していればその版、なければ最新の安定版を記録します
+  - 書き出せるのは Fabric / Quilt / Forge / NeoForge の環境です
 
 ## サーバープラグイン
 
@@ -197,6 +271,7 @@ fern server            # 状態と更新の有無（TUI では /server）
 fern server install    # 最新の安定版を導入（/server install）
 fern server update     # 新しいビルドに更新（/server update）
 fern server switch     # ビルド一覧から選んで切り替え（一覧で v）
+fern server start      # サーバーを起動（/server start）
 fern server remove     # 管理対象から外す（ファイルはバックアップへ移動）
 ```
 
@@ -216,7 +291,11 @@ fern server remove     # 管理対象から外す（ファイルはバックア�
 - `fern sync` は、本体のファイルがなければ `fern.toml` の記録どおりに入れ直します
 - Forge / NeoForge の `user_jvm_args.txt`（メモリ設定など）は書き換えません
 - Mod 環境で本体を導入すると、用途が自動で `server` になります
-- EULA への同意（`eula.txt`）とサーバーの起動は、ご自身で行ってください。起動コマンドは `fern server` で確認できます
+- `fern server start` は、Java でサーバーを起動し、止まるまでその端末で動かします。停止はサーバーのコンソールで `stop` と入力するか Ctrl+C です（Fern は Ctrl+C でサーバーを強制終了せず、サーバー自身にワールドを保存させてから止めます）
+  - 初回は Minecraft の EULA（https://aka.ms/MinecraftEULA ）への同意を確認し、同意すると `eula.txt` を `eula=true` にします。`--accept-eula` を付けると確認しません
+  - メモリは `-m 4G` か `fern config server-memory 4G` で指定します（`-Xms` と `-Xmx` に渡します）。Forge / NeoForge の 1.17 以降は `run.sh` / `run.bat` で起動するため、メモリは `user_jvm_args.txt` で設定してください
+  - TUI の `/server start` は、サーバーが止まるまで TUI を中断して端末をサーバーに渡します
+- 起動コマンドは `fern server` でも確認できます
 
 ## CurseForge
 
@@ -231,7 +310,7 @@ fern config curseforge-key <KEY>   # または環境変数 FERN_CURSEFORGE_API_K
 ## 設定
 
 - `fern.toml`: 環境ごとのマニフェスト（Minecraft のバージョン、ローダー、Mod 一覧）
-- `~/.config/fern/config.toml`: CurseForge API キー、`allow_prerelease`（`fern config prerelease on`）、`auto_update`（`fern config auto-update on`）、`language`（`fern config language ja`）
+- `~/.config/fern/config.toml`: CurseForge API キー、`allow_prerelease`（`fern config prerelease on`）、`auto_update`（`fern config auto-update on`）、`language`（`fern config language ja`）、`server_memory`（`fern config server-memory 4G`）
 
 設定は `fern config` で一覧を表示し、`fern config <key> <value>` で変更します。TUI では `/config` と `/config <key> <value>` が同じ働きをします。
 
@@ -246,6 +325,7 @@ fern config prerelease on         # 変更（TUI では /config prerelease on）
 | `prerelease` | `on` / `off` | beta / alpha を対象にする |
 | `auto-update` | `on` / `off` | TUI の起動時に Fern 自体を自動更新する（単体バイナリのみ） |
 | `language` | `ja` / `en` / `auto` | 表示言語（[詳しく](#表示言語)） |
+| `server-memory` | `4G` など / `none` | `fern server start` で割り当てるメモリ（`none` で Java の既定） |
 
 リリース版があればリリース版を選び、なければ beta / alpha を使います。
 

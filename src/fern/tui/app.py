@@ -6,9 +6,10 @@ from pathlib import Path
 
 from rich.cells import cell_len
 from rich.console import Group
+from rich.markup import escape
 from rich.text import Text
 from textual import on, work
-from textual.app import App, ComposeResult, SystemCommand
+from textual.app import App, ComposeResult, SuspendNotSupported, SystemCommand
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.events import Key
@@ -19,12 +20,13 @@ from textual.widgets.option_list import Option
 
 from fern import __version__
 from fern.config import Config
-from fern.core import Change, Fern, FernError, MigrationPlan, Plan, init_environment
-from fern import selfupdate, settings
+from fern.core import Change, Fern, FernError, MigrationPlan, Plan, init_environment, split_filters
+from fern import mrpack, selfupdate, settings, views
 from fern import server as server_sw
 from fern.manifest import InstalledMod, Manifest, ManifestError, ServerInstall, find_manifest
 from fern.models import (
-    CURSEFORGE, HANGAR, LOADERS, MODRINTH, SIDE_FOR, SIDE_LABEL, SOURCE_SHORT, Project, human_count, human_size, is_plugin_loader,
+    CURSEFORGE, HANGAR, KIND_SHORT, LOADERS, MODRINTH, SIDE_FOR, SIDE_LABEL, SOURCE_SHORT, ModFile, Project, human_count, human_size,
+    is_plugin_loader,
 )
 from fern.sources import SourceError, make_client
 from fern.sources.modrinth import Modrinth
@@ -45,10 +47,15 @@ COMMANDS: list[tuple[str, str, bool]] = [
     ("remove", tr('Mod を削除'), True),
     ("update", tr('Mod を更新 (引数なしで全て)'), False),
     ("check", tr('更新を確認'), False),
+    ("changelog", tr('更新内容を表示 (引数なしで、更新がある Mod すべて)'), False),
     ("pin", tr('バージョンを固定'), True),
     ("unpin", tr('固定を解除'), True),
     ("toggle", tr('有効 / 無効を切り替え'), True),
+    ("why", tr('その Mod を必要としている Mod を表示'), True),
     ("migrate", tr('Minecraft バージョン / ローダーを切り替え (<version> [loader])'), True),
+    ("undo", tr('直前の変更を元に戻す (list で一覧)'), False),
+    ("import", tr('Modrinth のモッドパック (.mrpack) を取り込む'), True),
+    ("export", tr('この環境を .mrpack に書き出す'), False),
     ("scan", tr('mods / plugins フォルダの未登録 jar を取り込む'), False),
     ("sync", tr('不足している jar をダウンロード'), False),
     ("config", tr('設定の表示・変更 (<key> <value>、引数なしで一覧)'), True),
@@ -147,6 +154,7 @@ class FernApp(App):
         self.root = root
         self.fern: Fern | None = None
         self.updates: dict[str, Change] = {}
+        self.changelogs: dict[str, list[ModFile]] = {}  # project id -> versions up to its pending update
         self.server_newer: ServerInstall | None = None  # a newer build of the managed server
         self.results: list[Project] = []
         self.last_query = ""
@@ -342,6 +350,8 @@ class FernApp(App):
             if upd:
                 ver.append(" → ", "dim").append(upd.file.version, "yellow")
             flags = Text()
+            if m.kind:
+                flags.append(f"{KIND_SHORT[m.kind]} ", "magenta")
             if m.pinned:
                 flags.append("pin ", "cyan")
             if m.dependency:
@@ -517,6 +527,8 @@ class FernApp(App):
             row(tr('バージョン'), m.version, "cyan")
             if upd := self.updates.get(m.project_id):
                 row(tr('更新'), Text.assemble(("→ ", "dim"), (upd.file.version, "bold yellow"), (tr('  u で更新'), "dim")))
+                if m.project_id not in self.changelogs:
+                    self.load_changelog(m.project_id)
             row(tr('ファイル'), m.filename)
             state = ", ".join(s for s, on in ((tr('固定'), m.pinned), (tr('依存として追加'), m.dependency), (tr('無効'), m.disabled)) if on)
             if state:
@@ -537,6 +549,10 @@ class FernApp(App):
                 row(tr('カテゴリ'), ", ".join(p.categories[:6]))
             row("slug", p.slug, "dim")
             row("URL", p.url, "underline #7aa2f7")
+        if m and (files := self.changelogs.get(m.project_id)):
+            t.append(tr('\n更新内容\n'), "bold")
+            self.query_one("#details-body", Static).update(Group(t, *views.changelog_renderables(m, files, max_lines=8)[1:]))
+            return
         self.query_one("#details-body", Static).update(t)
 
     # ---------------------------------------------------------------- busy
@@ -605,10 +621,11 @@ class FernApp(App):
             case "search" | "s":
                 self.do_search(rest)
             case "add" | "install" | "i":
-                if args:
-                    self.do_install(list(args))
+                f = split_filters(rest)
+                if f.query:
+                    self.do_install(f.query.split(), f.kind)
                 else:
-                    self.log_line(tr('[yellow]使い方:[/] /add <slug|名前|URL> …'))
+                    self.log_line(tr('[yellow]使い方:[/] /add \\[type:resourcepack|shader|datapack] <slug|名前|URL> …'))
             case "remove" | "rm":
                 for a in args:
                     if m := self.fern.manifest.find(a):
@@ -619,10 +636,17 @@ class FernApp(App):
                 self.do_update(args or None)
             case "check":
                 self.check_updates()
+            case "changelog":
+                self.show_changelog(args)
             case "pin" | "unpin":
                 for a in args:
                     self._safe(lambda a=a: self.fern.set_pinned(a, cmd == "pin"), tr('{x}: {a}', x=tr('📌 固定') if cmd == 'pin' else tr('固定解除'), a=a))
                 self.refresh_installed()
+            case "why":
+                if not args:
+                    self.log_line(tr('[yellow]使い方:[/] /why <mod>'))
+                else:
+                    self.show_why(rest.strip())
             case "toggle":
                 for a in args:
                     self._safe(lambda a=a: self.fern.toggle(a), tr('切り替え: {a}', a=a))
@@ -632,6 +656,19 @@ class FernApp(App):
                     self.log_line(tr('[yellow]使い方:[/] /migrate <Minecraft バージョン> [ローダー]'))
                 else:
                     self.do_migrate(args[0], args[1].lower() if len(args) > 1 else None)
+            case "import":
+                if not rest.strip():
+                    self.log_line(tr('[yellow]使い方:[/] /import <file.mrpack>'))
+                else:
+                    self.do_import(Path(rest.strip()).expanduser())
+            case "export":
+                self.do_export(Path(rest.strip()).expanduser() if rest.strip() else None)
+            case "undo":
+                if args and args[0] == "list":
+                    for line in views.history_lines(self.fern.history.entries()) if self.fern else []:
+                        self.log_line(line)
+                else:
+                    self.confirm_undo()
             case "scan":
                 self.do_scan()
             case "sync":
@@ -654,8 +691,10 @@ class FernApp(App):
                 action = args[0].lower() if args else "status"
                 if action in ("status", "install", "update"):
                     self.do_server(action)
+                elif action == "start":
+                    self.start_server(args[1] if len(args) > 1 else None)
                 else:
-                    self.log_line(tr('[yellow]使い方:[/] /server \\[install|update]  [dim](削除は CLI: fern server remove)[/]'))
+                    self.log_line(tr('[yellow]使い方:[/] /server \\[install|update|start]  [dim](削除は CLI: fern server remove)[/]'))
             case "versions":
                 name = rest.strip()
                 if not name:
@@ -675,6 +714,57 @@ class FernApp(App):
             case _:
                 self.log_line(tr('[yellow]不明なコマンド:[/] /{cmd}  [dim](/help で一覧)[/]', cmd=cmd))
 
+    @work(group="changelog")
+    async def show_changelog(self, keys: list[str]) -> None:
+        if not self.fern:
+            return
+        log = self.query_one("#log", RichLog)
+        if keys:
+            targets = [(k, None) for k in keys]
+        else:
+            targets = [(c.old.slug, c.file) for c in self.updates.values() if c.old]
+            if not targets:
+                self.log_line(tr('[dim]更新はありません (c で確認)[/]'))
+                return
+        token = self._busy_start(tr('更新内容を取得中'))
+        try:
+            results = await asyncio.gather(*(self.fern.changelog(k, t) for k, t in targets), return_exceptions=True)
+        finally:
+            self._busy_end(token)
+        for result in results:
+            if isinstance(result, (FernError, SourceError)):
+                self.log_line(f"[yellow]![/] {result}")
+                continue
+            if isinstance(result, BaseException):
+                raise result
+            for r in views.changelog_renderables(*result, max_lines=12):
+                log.write(r)
+
+    @work(exclusive=True, group="details-changelog")
+    async def load_changelog(self, project_id: str) -> None:
+        """Fetch what changed up to the pending update of the selected mod, for the details pane."""
+        if not self.fern or not (upd := self.updates.get(project_id)) or not upd.old:
+            return
+        try:
+            _, files = await self.fern.changelog(upd.old.slug, upd.file)
+        except (FernError, SourceError):
+            files = []  # don't ask again on every repaint
+        self.changelogs[project_id] = files
+        if self.view == "installed" and self._selected_installed_key() == project_id:
+            self.show_details()
+
+    def show_why(self, key: str) -> None:
+        if not self.fern:
+            return
+        try:
+            mod, chains = self.fern.why(key)
+        except FernError as e:
+            self.log_line(f"[yellow]![/] {e}")
+            return
+        needs = [d for pid in mod.depends_on if (d := self.fern.manifest.by_project(pid))]
+        for line in views.why_lines(mod, chains, needs):
+            self.log_line(line)
+
     def _safe(self, fn, ok: str) -> None:
         try:
             fn()
@@ -688,12 +778,16 @@ class FernApp(App):
     async def do_search(self, query: str) -> None:
         if not self.fern or not query.strip():
             return
+        f = split_filters(query)
         token = self._busy_start(tr('検索中: {query}', query=query))
         try:
-            self.results, warnings = await self.fern.search(query)
+            self.results, warnings = await self.fern.search(f.query, sort=f.sort, category=f.category, kind=f.kind)
             self.last_query = query
             for w in warnings:
                 self.log_line(f"[yellow]![/] {w}")
+        except FernError as e:
+            self.log_line(f"[yellow]![/] {e}")
+            return
         finally:
             self._busy_end(token)
         self.refresh_results()
@@ -703,19 +797,21 @@ class FernApp(App):
             self.query_one("#results", DataTable).focus()
 
     @work(group="ops")
-    async def do_install(self, refs: list) -> None:
+    async def do_install(self, refs: list, kind: str | None = None) -> None:
         if not self.fern:
             return
         async with self.op_lock:
             names = ", ".join(r.name if isinstance(r, Project) else r for r in refs)
             token = self._busy_start(tr('依存関係を解決中: {names}', names=names))
             try:
-                plan = await self.fern.plan_install(refs)
+                plan = await self.fern.plan_install(refs, kind)
             except (SourceError, FernError) as e:
                 self.log_line(f"[red]✗[/] {e}")
                 return
             finally:
                 self._busy_end(token)
+            if hint := views.datapack_hint(self.fern.manifest.datapacks_dir, [c.project.kind for c in plan.changes]):
+                self.log_line(hint)
             await self._apply_plan(plan, "+ install")
         self.refresh_results()
 
@@ -765,6 +861,7 @@ class FernApp(App):
         finally:
             self._busy_end(token)
         self.updates = {c.old.project_id: c for c in plan.changes if c.kind == "update" and c.old}
+        self.changelogs.clear()
         self.server_newer = None
         if self.fern.manifest.server:
             try:
@@ -801,6 +898,113 @@ class FernApp(App):
                 self.refresh_installed()
                 return
             await self._apply_plan(plan, "↑ update", confirm=keys is None or len(plan.changes) > 1)
+
+    @work(group="ops")
+    async def do_import(self, pack: Path) -> None:
+        if not self.fern:
+            return
+        try:
+            info = mrpack.read_info(pack)
+        except FernError as e:
+            self.log_line(f"[yellow]![/] {e}")
+            return
+        body = Text.from_markup(
+            f"[bold]{escape(info.name)}[/] {escape(info.version)}\n[dim]{info.minecraft} / {info.loader} · "
+            + tr('{n} ファイル', n=len(info.files)) + f"[/]\n\n{escape(info.summary)}"
+        )
+        if not await self.push_screen_wait(ConfirmScreen("+ .mrpack", body, tr('取り込みますか?'))):
+            return
+        async with self.op_lock:
+            token = self._busy_start(tr('取り込み中: {name}', name=info.name))
+            try:
+                res = await self.fern.import_mrpack(pack, lambda m: self.log_line(f"[dim]{escape(m)}[/]"))
+            except (FernError, SourceError) as e:
+                self.log_line(f"[red]✗[/] {e}")
+                return
+            finally:
+                self._busy_end(token)
+        for e in res.errors:
+            self.log_line(f"[red]✗[/] {escape(e)}")
+        if res.backup:
+            self.log_line(tr('[dim]上書きしたファイルの元の内容: {backup}[/]', backup=res.backup))
+        added = len(res.scan.added) if res.scan else 0
+        self.log_line(tr('[green]✓[/] ダウンロード {downloaded} 件 · 同梱ファイル {overrides} 件 · Fern の管理対象に {added} 件', downloaded=res.downloaded, overrides=res.overrides, added=added))
+        self.refresh_installed()
+        self.check_updates(quiet=True)
+
+    @work(group="ops")
+    async def do_export(self, dest: Path | None) -> None:
+        if not self.fern:
+            return
+        name = "".join(c if c.isalnum() or c in "-_." else "-" for c in self.fern.manifest.name).strip("-") or "pack"
+        dest = (dest or self.fern.manifest.root / f"{name}-1.0.0.mrpack").resolve()
+        token = self._busy_start(tr('書き出し中: {path}', path=dest.name))
+        try:
+            res = await self.fern.export_mrpack(dest)
+        except (FernError, SourceError) as e:
+            self.log_line(f"[red]✗[/] {e}")
+            return
+        finally:
+            self._busy_end(token)
+        for m, why in res.left_out:
+            self.log_line(tr('[yellow]![/] {name} は含めませんでした ({why})', name=m.name, why=why))
+        self.log_line(tr('[green]✓[/] {path} を書き出しました [dim](ダウンロード {files} 件 · 同梱 {overrides} 件)[/]', path=res.path, files=res.files, overrides=res.overrides))
+
+    @work(group="ops")
+    async def start_server(self, memory: str | None) -> None:
+        """/server start: run the server in the terminal, with the TUI suspended until it stops."""
+        if not self.fern:
+            return
+        fern = self.fern
+        try:
+            argv, applied = fern.server_start(memory)
+        except FernError as e:
+            self.log_line(f"[yellow]![/] {e}")
+            return
+        if fern.needs_eula():
+            body = Text.from_markup(tr('Minecraft サーバーの起動には EULA への同意が必要です: [cyan]{url}[/]', url=server_sw.EULA_URL))
+            if not await self.push_screen_wait(ConfirmScreen("Minecraft EULA", body, tr('EULA に同意しますか? (eula.txt を eula=true にします)'))):
+                return
+            fern.accept_eula()
+        command = " ".join(argv)
+        async with self.op_lock:
+            try:
+                with self.suspend():
+                    if (memory or fern.config.server_memory) and not applied:
+                        print(tr('! {software} のメモリは user_jvm_args.txt で設定します (-Xmx4G など)', software=fern.manifest.server.software))
+                    print(tr('起動: {command}  (停止は stop または Ctrl+C)', command=command), flush=True)
+                    code = server_sw.run_foreground(argv, fern.manifest.root)
+                    input(tr('\nサーバーが終了しました (終了コード {code})。Enter で Fern に戻ります', code=code))
+            except SuspendNotSupported:
+                self.log_line(tr('[yellow]![/] この端末では TUI から起動できません。CLI で実行してください: [cyan]fern server start[/]'))
+                return
+        self.log_line(tr('[dim]サーバーが終了しました (終了コード {code})[/]', code=code))
+
+    @work(group="ops")
+    async def confirm_undo(self) -> None:
+        if not self.fern:
+            return
+        entries = self.fern.history.entries()
+        if not entries:
+            self.log_line(tr('[dim]元に戻せる変更はありません[/]'))
+            return
+        snap, changes = entries[0]
+        body = Text.from_markup("\n".join(views.change_lines(changes)))
+        if not await self.push_screen_wait(ConfirmScreen(tr('↶ 元に戻す · {when}', when=views._when(snap)), body, tr('この変更を元に戻しますか?'))):
+            return
+        async with self.op_lock:
+            try:
+                res = self.fern.undo()
+            except FernError as e:
+                self.log_line(f"[yellow]![/] {e}")
+                return
+        for line in views.undo_result_lines(res):
+            self.log_line(line)
+        self.updates.clear()
+        self.changelogs.clear()
+        self.server_newer = None
+        self.refresh_installed()
+        self.check_updates(quiet=True)
 
     @work(group="ops")
     async def confirm_remove_server(self) -> None:
@@ -970,7 +1174,7 @@ class FernApp(App):
             self.log_line(tr('[yellow]使い方:[/] /config \\[{keys}] <value>', keys="|".join(settings.KEYS)))
             return
         if value is None and key != "curseforge-key":
-            hint = "ja|en|auto" if key == "language" else "on|off"
+            hint = {"language": "ja|en|auto", "server-memory": "4G|none"}.get(key, "on|off")
             self.log_line(tr('[yellow]使い方:[/] /config {key} {hint}', key=key, hint=hint))
             return
         try:
@@ -986,7 +1190,11 @@ class FernApp(App):
             self._render_topbar()
             return
         shown = {"prerelease": cfg.allow_prerelease, "auto-update": cfg.auto_update}
-        new = ("on" if shown[key] else "off") if key in shown else (cfg.language or "auto")
+        new = (
+            ("on" if shown[key] else "off") if key in shown
+            else (cfg.server_memory or "-") if key == "server-memory"
+            else (cfg.language or "auto")
+        )
         note = tr('  [dim](次回の起動から反映されます)[/]') if key == "language" else ""
         self.log_line(f"[green]✓[/] {key} = {new}{note} [dim]({path})[/]")
 
@@ -1090,8 +1298,8 @@ class FernApp(App):
             finally:
                 self._busy_end(token)
         self.log_line(tr('[green]✓[/] {line} を導入しました  [dim]起動: {launch}[/]', line=line(installed), launch=installed.launch))
-        if action == "install" and installed.software not in ("velocity", "waterfall", "bungeecord"):
-            self.log_line(tr('[dim]初回起動後、EULA に同意する場合は eula.txt を eula=true にしてください[/]'))
+        if action == "install":
+            self.log_line(tr('[dim]/server start で起動できます (初回は Minecraft の EULA への同意を確認します)[/]'))
         self.server_newer = None
         if action == "switch":
             try:

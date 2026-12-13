@@ -5,11 +5,19 @@ from typing import Any
 
 import httpx
 
-from fern.models import MODRINTH, Dependency, ModFile, Project, is_plugin_loader
+from fern.models import KIND_DIRS, MODRINTH, Dependency, ModFile, Project, is_plugin_loader
 from fern.sources import SourceError, compatible_loaders
 from fern.i18n import tr
 
 API = "https://api.modrinth.com/v2"
+
+
+def _kind(project_type: str | None) -> str | None:
+    return project_type if project_type in KIND_DIRS else None  # resource packs and shaders
+
+
+def _url(project_type: str | None, slug: str) -> str:
+    return f"https://modrinth.com/{project_type if project_type in (*KIND_DIRS, 'plugin', 'datapack') else 'mod'}/{slug}"
 
 
 class Modrinth:
@@ -42,27 +50,34 @@ class Modrinth:
     # --- projects -------------------------------------------------------
 
     async def search(
-        self, query: str, minecraft: str | None, loader: str | None, limit: int = 20, side: str | None = None
+        self, query: str, minecraft: str | None, loader: str | None, limit: int = 20, side: str | None = None,
+        sort: str = "relevance", category: str | None = None, kind: str | None = None,
     ) -> list[Project]:
-        project_type = "plugin" if loader and is_plugin_loader(loader) else "mod"
+        project_type = kind or ("plugin" if loader and is_plugin_loader(loader) else "mod")
         facets: list[list[str]] = [[f"project_type:{project_type}"]]
-        if side in ("client", "server"):
+        if category:
+            facets.append([f"categories:{category}"])
+        if side in ("client", "server") and not kind:
             # leave out only projects that say they don't run on this side
             facets.append([f"{side}_side:{v}" for v in ("required", "optional", "unknown")])
-        if loader:
+        if loader and not kind:
             facets.append([f"categories:{l}" for l in compatible_loaders(loader)])
         if minecraft:
             facets.append([f"versions:{minecraft}"])
         data = await self._get(
             "/search",
-            {"query": query, "limit": limit, "index": "relevance", "facets": json.dumps(facets)},
+            {"query": query, "limit": limit, "index": sort, "facets": json.dumps(facets)},
         )
-        return [self._hit(h) for h in (data or {}).get("hits", [])]
+        hits = [self._hit(h) for h in (data or {}).get("hits", [])]
+        if kind == "datapack":  # listed as "mod" projects
+            for p in hits:
+                p.kind, p.url = "datapack", f"https://modrinth.com/datapack/{p.slug}"
+        return hits
 
     async def get_project(self, id_or_slug: str) -> Project | None:
         data = await self._get(f"/project/{id_or_slug}")
-        # v2 reports plugins as "mod" too; loader filtering decides compatibility
-        if not data or data.get("project_type") not in (None, "mod", "plugin"):
+        # v2 reports plugins and data packs as "mod" too; loader filtering decides compatibility
+        if not data or data.get("project_type") not in (None, "mod", "plugin", *KIND_DIRS):
             return None
         return self._project(data)
 
@@ -81,11 +96,12 @@ class Modrinth:
             summary=h.get("description", ""),
             author=h.get("author", ""),
             downloads=h.get("downloads", 0),
-            url=f"https://modrinth.com/mod/{h['slug']}",
+            url=_url(h.get("project_type"), h["slug"]),
             categories=h.get("display_categories") or h.get("categories", []),
             updated=h.get("date_modified", ""),
             client_side=h.get("client_side", ""),
             server_side=h.get("server_side", ""),
+            kind=_kind(h.get("project_type")),
         )
 
     def _project(self, p: dict) -> Project:
@@ -97,11 +113,12 @@ class Modrinth:
             summary=p.get("description", ""),
             author="",
             downloads=p.get("downloads", 0),
-            url=f"https://modrinth.com/mod/{p['slug']}",
+            url=_url(p.get("project_type"), p["slug"]),
             categories=p.get("categories", []),
             updated=p.get("updated", ""),
             client_side=p.get("client_side", ""),
             server_side=p.get("server_side", ""),
+            kind=_kind(p.get("project_type")),
         )
 
     # --- versions -------------------------------------------------------
@@ -151,6 +168,7 @@ class Modrinth:
             game_versions=v.get("game_versions", []),
             loaders=v.get("loaders", []),
             dependencies=deps,
+            changelog=v.get("changelog") or "",
         )
 
     # --- hashes ---------------------------------------------------------

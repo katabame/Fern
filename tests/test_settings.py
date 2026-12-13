@@ -17,9 +17,13 @@ def test_apply_each_setting():
     settings.apply(cfg, "language", "auto")
     settings.apply(cfg, "curseforge-key", None)
     assert (cfg.allow_prerelease, cfg.language, cfg.curseforge_api_key) == (False, None, None)
+    settings.apply(cfg, "server-memory", "4g")
+    assert cfg.server_memory == "4G"
+    settings.apply(cfg, "server-memory", "none")
+    assert cfg.server_memory is None
 
 
-@pytest.mark.parametrize(("key", "value"), [("prerelease", "maybe"), ("prerelease", None), ("language", "fr"), ("nope", "1")])
+@pytest.mark.parametrize(("key", "value"), [("prerelease", "maybe"), ("prerelease", None), ("language", "fr"), ("nope", "1"), ("server-memory", "lots")])
 def test_bad_input_is_rejected_without_changes(key, value):
     cfg = Config(allow_prerelease=True)
     with pytest.raises(settings.SettingError):

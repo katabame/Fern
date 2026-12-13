@@ -8,24 +8,29 @@ Fern は Minecraft の Mod・プラグイン・サーバー本体を管理する
 uv sync                                    # 依存関係（dev グループ込み）
 uv run pytest -q                           # テスト（CI は 3.15）
 uv run fern                                # TUI（-C DIR で環境フォルダを指定）
-uv run fern <command>                      # CLI（list / search / add / update / versions / switch / migrate / side / server / self-update / config …）
+uv run fern <command>                      # CLI（list / search / add / update / changelog / why / undo / versions / switch / migrate / side / server / import / export / self-update / config …）
 uv run --group build pyinstaller --noconfirm --clean fern.spec   # 単体バイナリ → dist/fern
 ```
 
 ## 構成
 
 - `src/fern/core.py`: `Fern` クラス。検索・解決・導入・更新・移行・同期・サーバー本体の管理といった処理の中心です。CLI と TUI の両方がここを呼びます。バージョンを選んだ切り替え（ダウングレード）は `mod_versions()` / `plan_switch()`（切り替え後に固定）と `server_builds()` / `server_build()` です。プロジェクトの URL（Modrinth・CurseForge・Hangar）は `_URL_PATTERNS` / `_match_url()` で判定します。`resolve()`（`add` など）も `search()` もこれを使い、`search()` は URL を受け取るとそのプロジェクトを直接引いて 1 件だけ返します。
+  - 環境を変えるメソッド（`execute` / `migrate` / `install_server` / `remove` / `toggle` / `scan` / `import_mrpack` など）には `@recorded` を付けます。実行前の状態を `history.py` が記録し、`fern undo` で戻せるようにするためです。入れ子の呼び出し（`migrate` → `execute`）は外側の 1 回分にまとめ、`fern.toml` が変わらなかった記録は捨てます。新しく環境を変えるメソッドを足すときも付けてください。
+  - リソースパック・シェーダー・データパックは `InstalledMod.kind` / `Project.kind` で区別します（`None` は Mod かプラグイン）。ファイルの場所は `mods_path` ではなく `Manifest.dir_for(kind)` / `path_of(mod)` で求め、ファイル一覧を問い合わせるローダーは `_files_loader(kind)` で決めます（`KIND_FILE_LOADER`、`compatible_loaders("shader")`）。データパックは Modrinth では `mod` のプロジェクトとして公開されているため、種類はプロジェクトからは決まりません。導入済みのものは `mod.kind` を、追加時は `-t datapack` か URL を使います。
   - 通信の並列化: `plan_install()` は指定された Mod を並列で特定し、計画は指定順に組み立てます。`_expand_dependencies()` は依存を階層ごとに並列で問い合わせますが、何を足すかの判定は順番に行います（どのリクエストが先に終わっても同じ計画にするため）。`project()` は同じプロジェクトへの同時の問い合わせを `_project_lookups` で 1 回にまとめます。同時数は API が 8（`_sem`）、ダウンロードが 4 です。ダウンロードを 8 にすると回線の帯域で頭打ちになり、かえって遅くなりました（v0.6.1 で計測）。
 - `src/fern/manifest.py`: `fern.toml` の読み書きを担います（`Manifest`、`InstalledMod`、`ServerInstall`）。`[server]` は `[[mods]]` より前に書き出します。
 - `src/fern/models.py`: ローダーの一覧（`MOD_LOADERS` / `PLUGIN_LOADERS`）、`side`、ソースの略号（MR / CF / HG）を定義しています。
 - `src/fern/sources/`: Modrinth・CurseForge・Hangar のクライアントです。`compatible_loaders` はローダー間の互換関係（quilt→fabric、purpur→paper など）を表します。
-- `src/fern/server.py`: サーバー本体のリゾルバです（Paper / Folia / Velocity / Waterfall は Fill v3、Purpur、Fabric、Quilt、Forge、NeoForge、Sponge、BungeeCord）。最新版は `latest()`、ダウングレード用のビルド一覧は `builds()` が返し、選んだビルドのハッシュは `complete()` で補います。インストーラー型（Forge / NeoForge）は Java でインストーラーを実行します。Spigot と Bukkit は jar が配布されていないので管理対象外です。
+- `src/fern/server.py`: サーバー本体のリゾルバと、起動（`start_args()` / `run_foreground()` / EULA の確認）です。`run_foreground()` はサーバーの起動後に SIGINT を無視します。Ctrl+C はサーバーにも届き、サーバーが自分でワールドを保存して止まるためです（起動前から無視すると、JVM が SIGINT を無視したまま起動してしまいます）。リゾルバは Paper / Folia / Velocity / Waterfall（Fill v3）、Purpur、Fabric、Quilt、Forge、NeoForge、Sponge、BungeeCord に対応しています。最新版は `latest()`、ダウングレード用のビルド一覧は `builds()` が返し、選んだビルドのハッシュは `complete()` で補います。インストーラー型（Forge / NeoForge）は Java でインストーラーを実行します。Spigot と Bukkit は jar が配布されていないので管理対象外です。
 - `src/fern/selfupdate.py`: GitHub Releases から Fern 自体を更新します。置き換えるのは PyInstaller の単体バイナリ（`sys.frozen`）だけで、検証には SHA-256 を使います。新しい版の確認（`check()`）はキャッシュせず、TUI の起動のたびに GitHub に問い合わせます。認証なしの GitHub API は IP アドレスごとに 1 時間 60 回までですが、起動 1 回につき 1 回なら収まります。起動時の確認が失敗しても何も表示しません。
+- `src/fern/history.py`: `fern undo` のための記録です（`.fern/history/<時刻>/`。`fern.toml` と、管理しているファイルを jar はハードリンクで保存し、最新 20 件を残します）。
+- `src/fern/mrpack.py`: Modrinth のモッドパック（.mrpack）の取り込み（ダウンロード・`overrides/` のコピーをしてから `scan` で登録）と書き出しです。パス中の `..` などは `_safe()` で拒否します。
+- `src/fern/views.py`: CLI と TUI で同じ内容を出す表示（`why` / `changelog` / `undo` など）。Rich markup の行か renderable を返します。
 - `src/fern/cli.py`: argparse による CLI と、Rich による表示です。
 - `src/fern/tui/`: `app.py`（本体）、`screens.py`（ダイアログ・バージョン選択・ヘルプ）、`i18n.py`（Textual 自体の英語表示の日本語化）、`app.tcss` です。
 - `src/fern/i18n.py`: 表示言語の決定と `tr()`。英訳は `src/fern/locale/en.py` にあり、キーは日本語の原文です。
 - `src/fern/config.py`: ユーザー設定 `~/.config/fern/config.toml`（`XDG_CONFIG_HOME`）と、キャッシュ `~/.cache/fern`（`XDG_CACHE_HOME`）を扱います。
-- `src/fern/settings.py`: 設定を名前で読み書きする処理（`curseforge-key` / `prerelease` / `auto-update` / `language`）。CLI の `fern config` と TUI の `/config` が共有します。設定項目を増やすときは `Config` とここの両方に追加します。
+- `src/fern/settings.py`: 設定を名前で読み書きする処理（`curseforge-key` / `prerelease` / `auto-update` / `language` / `server-memory`）。CLI の `fern config` と TUI の `/config` が共有します。設定項目を増やすときは `Config` とここの両方に追加します。
 
 ## 規約
 

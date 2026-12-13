@@ -5,8 +5,11 @@ no matching project or no file compatible with the environment, or when explicit
 """
 
 import asyncio
+import contextlib
 import dataclasses
+import functools
 import hashlib
+import inspect
 import re
 import shutil
 import time
@@ -17,17 +20,20 @@ from pathlib import Path
 import httpx
 
 from fern.config import Config
+from fern.history import History, HistoryError, UndoResult
 from fern.hashing import curseforge_fingerprint, sha1_file, sha256_file
 from fern import server as server_sw
 from fern.manifest import MANIFEST_NAME, InstalledMod, Manifest, ServerInstall
 from fern.models import (
-    CURSEFORGE, HANGAR, MODRINTH, SIDE_LABEL, SIDES, Dependency, ModFile, Project, content_label, default_dir, is_plugin_loader,
-    side_conflict,
+    CLIENT_ONLY_KINDS, CURSEFORGE, HANGAR, KIND_FILE_LOADER, KINDS, MODRINTH, SIDE_LABEL, SIDES, SORTS, Dependency, ModFile,
+    Project, content_label, default_dir, is_plugin_loader, kind_label, side_conflict,
 )
 from fern.sources import SourceError, compatible_loaders, hangar, make_client
 from fern.sources.curseforge import CurseForge
 from fern.sources.hangar import Hangar
 from fern.sources.modrinth import Modrinth
+
+lazy from fern import mrpack  # imports this module
 from fern.i18n import tr
 
 Progress = Callable[[str], None]
@@ -36,7 +42,7 @@ _PREFIXES = {
     "mr": MODRINTH, "modrinth": MODRINTH, "cf": CURSEFORGE, "curseforge": CURSEFORGE, "hg": HANGAR, "hangar": HANGAR,
 }
 _URL_PATTERNS = [
-    (re.compile(r"modrinth\.com/(?:mod|plugin|datapack|project)/([^/?#]+)"), MODRINTH),
+    (re.compile(r"modrinth\.com/(?:mod|plugin|datapack|resourcepack|shader|project)/([^/?#]+)"), MODRINTH),
     (re.compile(r"curseforge\.com/minecraft/mc-mods/([^/?#]+)"), CURSEFORGE),
     (re.compile(r"hangar\.papermc\.io/[^/?#]+/([^/?#]+)"), HANGAR),
 ]
@@ -64,6 +70,11 @@ class Change:
     reason: str = ""
     depends_on: list[str] = field(default_factory=list)
     pin: bool = False  # pin the mod once it's in place
+
+    @property
+    def entry_kind(self) -> str | None:
+        """Mod / plugin (None), resource pack, shader or data pack: the installed entry's, when there is one."""
+        return self.old.kind if self.old else self.project.kind
 
     @property
     def downgrade(self) -> bool:
@@ -108,6 +119,7 @@ class MigrationResult:
 
 
 UNAVAILABLE_ACTIONS = ("disable", "remove", "keep")
+CHANGELOG_LIMIT = 10  # versions shown at most, newest first
 SERVER_BACKUP = "server"  # subfolder of a backup holding replaced server files
 
 
@@ -150,6 +162,43 @@ def init_environment(
     return m
 
 
+def recorded(fn):
+    """Keep a snapshot for `fern undo` before a method that changes the environment.
+
+    Nested calls (migrate -> execute -> install_server) share the outer snapshot, and a
+    snapshot is dropped when fern.toml ends up unchanged.
+    """
+
+    @contextlib.contextmanager
+    def recording(self: "Fern"):
+        if self._recording:
+            self._recording += 1
+            try:
+                yield
+            finally:
+                self._recording -= 1
+            return
+        snap = self.history.record()
+        self._recording = 1
+        try:
+            yield
+        finally:
+            self._recording = 0
+            self.history.discard_if_unchanged(snap)
+
+    if inspect.iscoroutinefunction(fn):
+        @functools.wraps(fn)
+        async def wrapper(self, *args, **kwargs):
+            with recording(self):
+                return await fn(self, *args, **kwargs)
+    else:
+        @functools.wraps(fn)
+        def wrapper(self, *args, **kwargs):
+            with recording(self):
+                return fn(self, *args, **kwargs)
+    return wrapper
+
+
 class Fern:
     def __init__(self, manifest: Manifest, config: Config | None = None, client: httpx.AsyncClient | None = None):
         self.manifest = manifest
@@ -161,6 +210,8 @@ class Fern:
         self._projects: dict[tuple[str, str], Project] = {}
         self._project_lookups: dict[tuple[str, str], asyncio.Future[Project | None]] = {}
         self._sem = asyncio.Semaphore(8)
+        self.history = History(manifest)
+        self._recording = 0  # nesting depth of changes being recorded (migrate -> execute)
 
     async def close(self) -> None:
         await self.client.aclose()
@@ -210,20 +261,38 @@ class Fern:
 
     # ------------------------------------------------------------------ search
 
-    async def search(self, query: str, source: str | None = None, limit: int = 20) -> tuple[list[Project], list[str]]:
+    async def search(
+        self, query: str, source: str | None = None, limit: int = 20, sort: str = "relevance", category: str | None = None,
+        kind: str | None = None,
+    ) -> tuple[list[Project], list[str]]:
         """Modrinth results first, then CurseForge (mods) or Hangar (plugins) results not already listed.
 
-        A project URL is looked up directly instead, giving that one project.
+        A project URL is looked up directly instead, giving that one project. ``sort`` is one of
+        ``SORTS``; sorting by downloads orders the merged list too. Categories are Modrinth's,
+        so a category search asks Modrinth only.
         """
         warnings: list[str] = []
         results: list[Project] = []
         if url := _match_url(query.strip()):
             return await self._lookup_url(query.strip(), *url)
+        if sort not in SORTS:
+            raise FernError(tr('並び順は {choices} のいずれかです', choices=" / ".join(SORTS)))
+        if kind:
+            self._check_kind(kind)
+            if source not in (None, MODRINTH):
+                return [], [tr('リソースパック・シェーダー・データパックは Modrinth だけで扱えます')]
+            source = MODRINTH
+        if category:
+            if source not in (None, MODRINTH):
+                return [], [tr('カテゴリでの絞り込みは Modrinth だけで使えます')]
+            source = MODRINTH
         if source and (why := self._source_error(source)):
             return [], [why]
         if source in (None, MODRINTH):
             try:
-                results += await self.mr.search(query, self.mc, self.loader, limit, side=self.side)
+                results += await self.mr.search(
+                    query, self.mc, self.loader, limit, side=self.side, sort=sort, category=category, kind=kind
+                )
             except SourceError as e:
                 warnings.append(str(e))
 
@@ -236,11 +305,13 @@ class Fern:
 
         if source in (None, CURSEFORGE) and not is_plugin_loader(self.loader):
             if self.cf.available:
-                await add_unseen(self.cf.search(query, self.mc, self.loader, limit))
+                await add_unseen(self.cf.search(query, self.mc, self.loader, limit, sort=sort))
             elif source == CURSEFORGE:
                 warnings.append(tr('CurseForge API キーが未設定です'))
         if source in (None, HANGAR) and self.use_hangar:
-            await add_unseen(self.hg.search(query, self.mc, self.loader, limit))
+            await add_unseen(self.hg.search(query, self.mc, self.loader, limit, sort=sort))
+        if sort == "downloads":
+            results.sort(key=lambda p: p.downloads, reverse=True)
         for p in results:
             self._projects[(p.source, p.id)] = p
         return results, warnings
@@ -271,9 +342,39 @@ class Fern:
         self._projects[(source, p.id)] = p
         return p
 
-    async def resolve(self, ref: str) -> tuple[Project, bool]:
-        """Turn a user reference into a project. Returns (project, explicit_source)."""
-        ref = ref.strip()
+    def _check_kind(self, kind: str | None) -> None:
+        """Whether entries of this kind belong in this environment."""
+        if kind is None:
+            return
+        if kind not in KINDS:
+            raise FernError(tr('種類は {choices} のいずれかです', choices=" / ".join(KINDS)))
+        if kind in CLIENT_ONLY_KINDS and (is_plugin_loader(self.loader) or self.side == "server"):
+            raise FernError(tr('{kind}はクライアントで使うものです。サーバー環境には入れられません', kind=kind_label(kind, self.loader)))
+
+    def _files_loader(self, kind: str | None, loader: str | None = None) -> str:
+        """The loader to ask the sources for: the environment's for mods, a fixed one for packs."""
+        return KIND_FILE_LOADER.get(kind or "") or loader or self.loader
+
+    async def resolve(self, ref: str, kind: str | None = None) -> tuple[Project, bool]:
+        """Turn a user reference into a project. Returns (project, explicit_source).
+
+        With ``kind`` (resource pack, shader, data pack), only Modrinth is asked, and the
+        project comes back with that kind.
+        """
+        project, explicit = await self._resolve(ref.strip(), kind)
+        if "modrinth.com/datapack/" in ref:
+            kind = kind or "datapack"
+        if kind:
+            if project.source != MODRINTH:
+                raise FernError(tr('リソースパック・シェーダー・データパックは Modrinth だけで扱えます'))
+            if kind == "datapack" and project.kind is None:
+                project = dataclasses.replace(project, kind="datapack")  # data packs are "mod" projects
+            elif project.kind != kind:
+                raise FernError(tr('{name} は{kind}ではありません', name=project.name, kind=kind_label(kind, self.loader)))
+        self._check_kind(project.kind)
+        return project, explicit
+
+    async def _resolve(self, ref: str, kind: str | None) -> tuple[Project, bool]:
         if url := _match_url(ref):
             source, ident = url
             if why := self._source_error(source):
@@ -296,13 +397,15 @@ class Fern:
         try:
             if p := await self.project(MODRINTH, ref):
                 return p, False
-            mr_hits = await self.mr.search(ref, self.mc, self.loader, 10, side=self.side)
+            mr_hits = await self.mr.search(ref, self.mc, self.loader, 10, side=self.side, kind=kind)
             if p := _exact(ref, mr_hits):
                 return p, False
         except SourceError:
             pass
         other_hits: list[Project] = []
-        if self.use_curseforge:
+        if kind:
+            pass  # packs come from Modrinth only
+        elif self.use_curseforge:
             if p := await self.cf.get_project(ref):
                 return p, False
             other_hits = await self.cf.search(ref, self.mc, self.loader, 10)
@@ -324,12 +427,20 @@ class Fern:
     # --------------------------------------------------------------- versions
 
     async def pick_file(
-        self, project: Project, minecraft: str | None = None, loader: str | None = None
+        self, project: Project, minecraft: str | None = None, loader: str | None = None, kind: str | None = None
     ) -> ModFile | None:
-        """Newest file for the environment (or the given target), preferring releases."""
-        mc, ld = minecraft or self.mc, loader or self.loader
+        """Newest file for the environment (or the given target), preferring releases.
+
+        ``kind`` defaults to the project's; installed data packs pass theirs, as their
+        projects are plain "mod" projects.
+        """
+        mc, ld = minecraft or self.mc, self._files_loader(kind or project.kind, loader)
         async with self._sem:
             files = await self.src(project.source).list_files(project.id, mc, ld)
+        return self._choose(files)
+
+    def _choose(self, files: list[ModFile]) -> ModFile | None:
+        """The file to install from a newest-first list: the newest release, unless prereleases are allowed."""
         if not files:
             return None
         if not self.config.allow_prerelease:
@@ -342,6 +453,8 @@ class Fern:
         self, project: Project, minecraft: str | None = None, loader: str | None = None
     ) -> Project | None:
         """The same project on the fallback source: CurseForge for mods, Hangar for plugins."""
+        if project.kind:
+            return None  # packs come from Modrinth only
         if self.use_curseforge:
             other = self.cf
         elif self.use_hangar:
@@ -359,14 +472,18 @@ class Fern:
 
     # ------------------------------------------------------------------ install
 
-    async def plan_install(self, refs: list[str | Project]) -> Plan:
+    async def plan_install(self, refs: list[str | Project], kind: str | None = None) -> Plan:
+        """What adding ``refs`` takes, dependencies included. ``kind`` adds resource packs,
+        shaders or data packs (Modrinth only); packs found by URL or slug are recognized anyway."""
+
         async def prepare(ref: str | Project) -> Change | str:
             """The install for one reference, or why it can't be installed."""
             try:
                 if isinstance(ref, Project):
                     project, explicit = ref, False
+                    self._check_kind(project.kind)
                 else:
-                    project, explicit = await self.resolve(ref)
+                    project, explicit = await self.resolve(ref, kind)
             except (FernError, SourceError) as e:
                 return str(e)
             if self._installed_match(project):
@@ -379,7 +496,9 @@ class Fern:
                     if alt_file := await self.pick_file(alt):
                         project, file = alt, alt_file
             if file is None:
-                return tr('{name}: {mc} / {loader} 対応のファイルがありません', name=project.name, mc=self.mc, loader=self.loader)
+                return tr('{name}: {mc} / {loader} 対応のファイルがありません', name=project.name, mc=self.mc, loader=self._files_loader(project.kind))
+            if project.kind:
+                file.dependencies = []  # packs don't pull in mods
             file.project = project
             return Change("install", file, project)
 
@@ -391,7 +510,20 @@ class Fern:
             elif not any(c.project.id == result.project.id for c in plan.changes):
                 plan.changes.append(result)
         await self._expand_dependencies(plan)
+        if any(c.project.kind == "datapack" for c in plan.changes) and not self.manifest.datapacks_dir:
+            self.manifest.datapacks_dir = self.default_datapacks_dir()
         return plan
+
+    def default_datapacks_dir(self) -> str:
+        """Where data packs go: the server's world on servers, a datapacks/ folder to copy from otherwise."""
+        if is_plugin_loader(self.loader) or self.manifest.server or self.side == "server":
+            level = "world"
+            props = self.manifest.root / "server.properties"
+            if props.exists():
+                if m := re.search(r"(?m)^level-name=(.+)$", props.read_text("utf-8", errors="replace")):
+                    level = m.group(1).strip() or level
+            return f"{level}/datapacks"
+        return "datapacks"
 
     def _installed_match(self, project: Project) -> InstalledMod | None:
         if m := self.manifest.by_project(project.id):
@@ -491,7 +623,7 @@ class Fern:
 
         # Fast path: ask Modrinth in one request which hashes are already current.
         current: set[str] = set()
-        mr_hashes = [m.sha1 for m in mods if m.source == MODRINTH and m.sha1]
+        mr_hashes = [m.sha1 for m in mods if m.source == MODRINTH and m.sha1 and not m.kind]
         try:
             latest = await self.mr.latest_by_hash(mr_hashes, self.mc, self.loader)
             current = {h for h, f in latest.items() if any(m.sha1 == h and m.version_id == f.version_id for m in mods)}
@@ -506,7 +638,7 @@ class Fern:
                 if not project:
                     plan.problems.append(tr('{name}: プロジェクトが見つかりません', name=mod.name))
                     return None
-                file = await self.pick_file(project)
+                file = await self.pick_file(project, kind=mod.kind)
             except SourceError as e:
                 plan.problems.append(f"{mod.name}: {e}")
                 return None
@@ -531,7 +663,7 @@ class Fern:
         if not project:
             raise FernError(tr('{name}: プロジェクトが見つかりません', name=mod.name))
         async with self._sem:
-            files = await self.src(project.source).list_files(project.id, self.mc, self.loader)
+            files = await self.src(project.source).list_files(project.id, self.mc, self._files_loader(mod.kind))
         for f in files:
             f.project = project
         return mod, files
@@ -556,22 +688,60 @@ class Fern:
         await self._expand_dependencies(plan)
         return plan
 
+    # ---------------------------------------------------------------- changelog
+
+    async def changelog(self, key: str, target: ModFile | None = None) -> tuple[InstalledMod, list[ModFile]]:
+        """What changed between the installed version of a mod and ``target``.
+
+        ``target`` defaults to the version `update` would install. Returns the versions after
+        the installed one up to the target, newest first and at most ``CHANGELOG_LIMIT``, with
+        their changelogs; empty when there is nothing newer. Prereleases in between are left
+        out unless they are allowed (or are the target).
+        """
+        mod = self._require(key)
+        project = await self.project(mod.source, mod.project_id)
+        if not project:
+            raise FernError(tr('{name}: プロジェクトが見つかりません', name=mod.name))
+        async with self._sem:
+            files = await self.src(project.source).list_files(project.id, self.mc, self._files_loader(mod.kind))
+        target = target or self._choose(files)
+        if target is None or target.version_id == mod.version_id:
+            return mod, []
+        newer = [
+            f for f in files
+            if f.published <= target.published and (not mod.published or f.published > mod.published)
+            and (self.config.allow_prerelease or f.release_type == "release" or f.version_id == target.version_id)
+        ] or [target]  # going back to an older version: just the target
+        newer = newer[:CHANGELOG_LIMIT]
+
+        async def fill(f: ModFile) -> None:
+            if f.changelog is None and f.source == CURSEFORGE:
+                try:
+                    async with self._sem:
+                        f.changelog = await self.cf.changelog(f.project_id, f.version_id)
+                except SourceError:
+                    f.changelog = ""
+
+        await asyncio.gather(*(fill(f) for f in newer))
+        return mod, newer
+
     # ------------------------------------------------------------------ execute
 
+    @recorded
     async def execute(self, plan: Plan, progress: Progress | None = None, backup: Path | None = None) -> list[str]:
         """Download and apply a plan. Returns error messages (empty on full success).
 
         With ``backup``, replaced jars are moved there instead of being deleted.
         """
         say = progress or (lambda _msg: None)
-        mods_path = self.manifest.mods_path
-        mods_path.mkdir(parents=True, exist_ok=True)
         errors: list[str] = []
         dl_sem = asyncio.Semaphore(4)
 
         async def apply(change: Change) -> None:
             f = change.file
             old = change.old
+            mods_path = self.manifest.dir_for(change.entry_kind)  # the mods folder, or the pack's
+            mods_path.mkdir(parents=True, exist_ok=True)
             if backup and old and (mods_path / old.disk_name).exists():
                 # move it aside first: the new file may have the same name
                 shutil.move(mods_path / old.disk_name, backup / old.disk_name)
@@ -608,6 +778,7 @@ class Fern:
                     disabled=disabled,
                     dependency=change.dependency,
                     depends_on=depends_on,
+                    kind=change.entry_kind,
                 )
             )
             say(f"✓ {change.project.name} {f.version}")
@@ -671,7 +842,7 @@ class Fern:
                 if mod.pinned and await self._file_supports(mod, minecraft, loader):
                     mp.unchanged.append(mod)
                     return
-                file = await self.pick_file(project, minecraft, loader)
+                file = await self.pick_file(project, minecraft, loader, kind=mod.kind)
                 if file is None and project.source == MODRINTH:
                     # Modrinth first, then the fallback source, same as when adding
                     if alt := await self._fallback_alternative(project, minecraft, loader):
@@ -712,6 +883,7 @@ class Fern:
         return mp
 
     async def _file_supports(self, mod: InstalledMod, minecraft: str, loader: str) -> bool:
+        loader = self._files_loader(mod.kind, loader)
         if mod.source == MODRINTH:
             f = await self.mr.get_file(mod.version_id)
         elif mod.source == HANGAR:
@@ -722,6 +894,7 @@ class Fern:
             f = await self.cf.get_file(mod.project_id, mod.version_id)
         return bool(f and minecraft in f.game_versions and set(compatible_loaders(loader)) & set(f.loaders))
 
+    @recorded
     async def migrate(
         self, mp: MigrationPlan, unavailable: str = "disable", progress: Progress | None = None
     ) -> MigrationResult:
@@ -750,19 +923,19 @@ class Fern:
             res.rolled_back = True
             return res
 
-        mods_path = self.manifest.mods_path
         for mod in mp.unavailable:
             current = self.manifest.by_project(mod.project_id)
             if current is None:
                 continue
+            path = self.manifest.path_of(current)
             if unavailable == "remove":
-                if (mods_path / current.disk_name).exists():
-                    shutil.move(mods_path / current.disk_name, backup / current.disk_name)
+                if path.exists():
+                    shutil.move(path, backup / current.disk_name)
                 self.manifest.mods.remove(current)
                 res.removed.append(current)
             elif unavailable == "disable" and not current.disabled:
-                if (mods_path / current.disk_name).exists():
-                    (mods_path / current.disk_name).rename(mods_path / (current.filename + ".disabled"))
+                if path.exists():
+                    path.rename(path.with_name(current.filename + ".disabled"))
                 current.disabled = True
                 res.disabled.append(current)
 
@@ -773,18 +946,20 @@ class Fern:
 
     def _restore(self, backup: Path, plan: Plan) -> None:
         """Undo a partly applied migration from its backup."""
-        mods_path = self.manifest.mods_path
         backed_up = {p.name for p in backup.iterdir()}
         for c in plan.downloadable:
             for name in (c.file.filename, c.file.filename + ".disabled"):
                 if name not in backed_up:
-                    (mods_path / name).unlink(missing_ok=True)
+                    (self.manifest.dir_for(c.entry_kind) / name).unlink(missing_ok=True)
         self._restore_server(backup)
+        before = Manifest.load(backup / MANIFEST_NAME)
+        before.path = self.manifest.path  # its folders are relative to the environment, not the backup
+        homes = {m.disk_name: before.path_of(m) for m in before.mods}
         for p in backup.iterdir():
             if p.name not in (MANIFEST_NAME, SERVER_BACKUP):
-                shutil.move(p, mods_path / p.name)
+                shutil.move(p, homes.get(p.name, self.manifest.mods_path / p.name))
         shutil.copy2(backup / MANIFEST_NAME, self.manifest.path)
-        self.manifest = Manifest.load(self.manifest.path)
+        self.manifest = self.history.manifest = Manifest.load(self.manifest.path)
         shutil.rmtree(backup)
 
     # ------------------------------------------------------------------ server
@@ -827,6 +1002,7 @@ class Fern:
             build = found
         return await server_sw.complete(self.client, build)
 
+    @recorded
     async def install_server(
         self, release: ServerInstall, progress: Progress | None = None, backup: Path | None = None
     ) -> ServerInstall:
@@ -893,6 +1069,8 @@ class Fern:
                 await self._run_installer(java, installer, release.installer, root)  # type: ignore[arg-type]
             finally:
                 installer.unlink(missing_ok=True)
+                with contextlib.suppress(OSError):
+                    tmp.rmdir()  # .fern may hold other things (undo history), so not left to the caller
                 for name, data in kept.items():
                     (root / name).write_bytes(data)
             skip = {MANIFEST_NAME, *server_sw.USER_FILES}
@@ -919,6 +1097,29 @@ class Fern:
                 shutil.move(p, self.manifest.root / p.name)
             saved.rmdir()
 
+    def server_start(self, memory: str | None = None) -> tuple[list[str], bool]:
+        """The command that starts the installed server (`fern server start`), and whether memory was applied."""
+        server = self.manifest.server
+        if not server:
+            raise FernError(tr('サーバー本体は管理されていません (`fern server install` で導入)'))
+        memory = (memory or self.config.server_memory or "").upper() or None
+        if memory and not server_sw.MEMORY.fullmatch(memory):
+            raise FernError(tr('メモリは 4G や 2048M のように指定してください: {memory}', memory=memory))
+        java = server_sw.find_java()
+        if not java:
+            raise FernError(tr('サーバーの起動に Java が必要です (PATH か JAVA_HOME に設定してください)'))
+        args, applied = server_sw.start_args(server, self.manifest.root, java, memory)
+        if not args or ("-jar" in args and not (self.manifest.root / args[args.index("-jar") + 1]).exists()):
+            raise FernError(tr('サーバー本体のファイルがありません (`fern sync` で再取得)'))
+        return args, applied
+
+    def needs_eula(self) -> bool:
+        return bool(self.manifest.server) and server_sw.needs_eula(self.manifest.server, self.manifest.root)  # type: ignore[arg-type]
+
+    def accept_eula(self) -> None:
+        server_sw.accept_eula(self.manifest.root)
+
+    @recorded
     def remove_server(self) -> Path | None:
         """Stop managing the server software; its files go to a backup folder (returned)."""
         old = self.manifest.server
@@ -936,6 +1137,7 @@ class Fern:
 
     # ------------------------------------------------------------------ remove
 
+    @recorded
     def remove(self, keys: list[str]) -> RemoveResult:
         res = RemoveResult()
         for k in keys:
@@ -943,7 +1145,7 @@ class Fern:
             if not mod:
                 res.not_found.append(k)
                 continue
-            (self.manifest.mods_path / mod.disk_name).unlink(missing_ok=True)
+            self.manifest.path_of(mod).unlink(missing_ok=True)
             self.manifest.mods.remove(mod)
             res.removed.append(mod)
         res.orphans = self.orphans()
@@ -957,14 +1159,37 @@ class Fern:
     def dependents(self, mod: InstalledMod) -> list[InstalledMod]:
         return [m for m in self.manifest.mods if mod.project_id in m.depends_on]
 
+    def why(self, key: str) -> tuple[InstalledMod, list[list[InstalledMod]]]:
+        """Why a mod is installed: every chain of mods that needs it.
+
+        Each chain starts with a mod that depends on it directly and ends with one nothing
+        else needs (usually one added by hand). An empty list means nothing needs the mod.
+        """
+        mod = self._require(key)
+        chains: list[list[InstalledMod]] = []
+
+        def walk(m: InstalledMod, chain: list[InstalledMod]) -> None:
+            users = [u for u in self.dependents(m) if u is not mod and u not in chain]  # skip cycles
+            if not users:
+                if chain:
+                    chains.append(chain)
+                return
+            for u in users:
+                walk(u, [*chain, u])
+
+        walk(mod, [])
+        return mod, chains
+
     # ------------------------------------------------------------ pin / toggle
 
+    @recorded
     def set_pinned(self, key: str, pinned: bool) -> InstalledMod:
         mod = self._require(key)
         mod.pinned = pinned
         self.manifest.save()
         return mod
 
+    @recorded
     async def set_side(self, side: str | None) -> list[tuple[InstalledMod, str]]:
         """Set the environment's side. Returns installed mods that don't run there, with the reason."""
         if is_plugin_loader(self.loader):
@@ -990,12 +1215,33 @@ class Fern:
         reasons = await asyncio.gather(*(check(m) for m in self.manifest.mods))
         return [(m, why) for m, why in zip(self.manifest.mods, reasons) if why]
 
+    @recorded
+    async def import_mrpack(self, pack: Path, progress: Progress | None = None) -> "mrpack.ImportResult":
+        """Bring a Modrinth modpack's files into this environment (`fern import`)."""
+        return await mrpack.import_pack(self, pack, progress)
+
+    async def export_mrpack(
+        self, dest: Path, version: str = "1.0.0", include: list[str] | None = None, progress: Progress | None = None
+    ) -> "mrpack.ExportResult":
+        """Write this environment as a Modrinth modpack (`fern export`)."""
+        return await mrpack.export_pack(self, dest, version, include, progress)
+
+    def undo(self) -> UndoResult:
+        """Put the environment back as it was before the latest change (`fern undo`)."""
+        try:
+            res = self.history.undo()
+        except HistoryError as e:
+            raise FernError(str(e)) from None
+        self._projects.clear()
+        return res
+
+    @recorded
     def toggle(self, key: str) -> InstalledMod:
         mod = self._require(key)
-        src = self.manifest.mods_path / mod.disk_name
+        src = self.manifest.path_of(mod)
         mod.disabled = not mod.disabled
         if src.exists():
-            src.rename(self.manifest.mods_path / mod.disk_name)
+            src.rename(self.manifest.path_of(mod))
         self.manifest.save()
         return mod
 
@@ -1007,19 +1253,29 @@ class Fern:
 
     # -------------------------------------------------------------- scan / sync
 
+    @recorded
     async def scan(self, progress: Progress | None = None) -> ScanResult:
-        """Register jars in the mods folder that aren't in the manifest yet."""
+        """Register files Fern doesn't know yet: jars in the mods folder, and Modrinth's
+        resource packs / shaders (/ data packs, once their folder is set) in theirs."""
         say = progress or (lambda _msg: None)
         res = ScanResult()
-        mods_path = self.manifest.mods_path
-        known = {m.disk_name for m in self.manifest.mods}
-        res.missing = [m for m in self.manifest.mods if not (mods_path / m.disk_name).exists()]
-        if not mods_path.exists():
-            return res
-        jars = sorted(
-            p for p in mods_path.iterdir()
-            if p.is_file() and p.name not in known and (p.name.endswith(".jar") or p.name.endswith(".jar.disabled"))
-        )
+        known = {self.manifest.path_of(m) for m in self.manifest.mods}
+        res.missing = [m for m in self.manifest.mods if not self.manifest.path_of(m).exists()]
+        kinds: dict[Path, str | None] = {}  # unregistered file -> kind
+        folders: list[str | None] = [None]
+        if not is_plugin_loader(self.loader) and self.side != "server":
+            folders += CLIENT_ONLY_KINDS
+        if self.manifest.datapacks_dir:
+            folders.append("datapack")
+        for kind in folders:
+            folder = self.manifest.dir_for(kind)
+            if folder.is_dir():
+                kinds |= {
+                    p: kind for p in sorted(folder.iterdir())
+                    # packs are usually .zip files; anything Modrinth knows is taken
+                    if p.is_file() and p not in known and (kind or p.name.endswith((".jar", ".jar.disabled")))
+                }
+        jars = list(kinds)
         if not jars:
             return res
         say(tr('{n} 個の未登録ファイルを照合中 (Modrinth)…', n=len(jars)))
@@ -1030,7 +1286,7 @@ class Fern:
             matched = {p: by_hash[h] for p, h in sha1s.items() if h in by_hash}
         except SourceError as e:
             say(str(e))
-        rest = [p for p in jars if p not in matched]
+        rest = [p for p in jars if p not in matched and kinds[p] is None]  # packs: Modrinth only
         if rest and self.use_curseforge:
             say(tr('{n} 個を CurseForge で照合中…', n=len(rest)))
             fps = {p: await asyncio.to_thread(curseforge_fingerprint, p) for p in rest}
@@ -1039,7 +1295,7 @@ class Fern:
                 matched |= {p: by_fp[fp] for p, fp in fps.items() if fp in by_fp}
             except SourceError as e:
                 say(str(e))
-        rest = [p for p in jars if p not in matched]
+        rest = [p for p in jars if p not in matched and kinds[p] is None]
         sha256s: dict[Path, str] = {}
         if rest and self.use_hangar:
             say(tr('{n} 個を Hangar で照合中…', n=len(rest)))
@@ -1073,22 +1329,22 @@ class Fern:
                 sha256=sha256s.get(p),
                 published=f.published,
                 disabled=disabled,
-                depends_on=[d.project_id for d in f.dependencies if d.required and d.project_id],
+                depends_on=[d.project_id for d in f.dependencies if d.required and d.project_id] if not kinds[p] else [],
+                kind=kinds[p],
             )
             self.manifest.mods.append(mod)
             res.added.append(mod)
-            if why := side_conflict(project, self.side):
+            if not kinds[p] and (why := side_conflict(project, self.side)):
                 res.wrong_side.append((mod, why))
-        res.unknown += [p.name for p in jars if p not in matched]
+        # packs Modrinth doesn't know are often made by hand: not worth a warning
+        res.unknown += [p.name for p in jars if p not in matched and kinds[p] is None]
         self.manifest.save()
         return res
 
     async def sync(self, progress: Progress | None = None) -> tuple[int, list[str]]:
         """Download every manifest entry whose file is missing (e.g. after cloning fern.toml)."""
         say = progress or (lambda _msg: None)
-        mods_path = self.manifest.mods_path
-        mods_path.mkdir(parents=True, exist_ok=True)
-        missing = [m for m in self.manifest.mods if not (mods_path / m.disk_name).exists()]
+        missing = [m for m in self.manifest.mods if not self.manifest.path_of(m).exists()]
         errors: list[str] = []
         sem = asyncio.Semaphore(4)
 
@@ -1099,7 +1355,9 @@ class Fern:
             async with sem:
                 say(f"↓ {m.name} {m.version}")
                 try:
-                    await self._download(m.url, mods_path / m.disk_name, m.sha1, m.sha256)
+                    path = self.manifest.path_of(m)
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    await self._download(m.url, path, m.sha1, m.sha256)
                     say(f"✓ {m.name}")
                 except FernError as e:
                     errors.append(f"{m.name}: {e}")
@@ -1114,6 +1372,33 @@ class Fern:
             except FernError as e:
                 errors.append(str(e))
         return fetched, errors
+
+
+@dataclass
+class Filters:
+    query: str
+    sort: str = "relevance"
+    category: str | None = None
+    kind: str | None = None
+
+
+def split_filters(text: str) -> Filters:
+    """Search words with ``sort:<order>``, ``cat:<category>`` and ``type:<kind>`` taken out."""
+    words: list[str] = []
+    f = Filters("")
+    for w in text.split():
+        key, sep, value = w.partition(":")
+        key, value = key.lower(), value.lower()
+        if sep and value and key == "sort":
+            f.sort = value
+        elif sep and value and key in ("cat", "category"):
+            f.category = value
+        elif sep and value and key == "type":
+            f.kind = None if value in ("mod", "plugin") else value
+        else:
+            words.append(w)
+    f.query = " ".join(words)
+    return f
 
 
 def _norm(s: str) -> str:

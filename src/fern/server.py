@@ -12,6 +12,8 @@ import asyncio
 import os
 import re
 import shutil
+import signal
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -548,6 +550,69 @@ async def run_installer(java: str, installer: Path, args: list[str], cwd: Path) 
             )
         tail = "\n".join(text.strip().splitlines()[-8:])
         raise SourceError(tr('インストーラーが失敗しました (終了コード {returncode})\n{tail}', returncode=proc.returncode, tail=tail))
+
+
+EULA_URL = "https://aka.ms/MinecraftEULA"
+MEMORY = re.compile(r"\d+[KkMmGg]")
+
+
+def needs_eula(install: ServerInstall, root: Path) -> bool:
+    """Minecraft servers (not proxies) don't start until eula.txt says eula=true."""
+    if install.software in PROXIES:
+        return False
+    try:
+        text = (root / "eula.txt").read_text("utf-8", errors="replace")
+    except OSError:
+        return True
+    return not re.search(r"(?mi)^\s*eula\s*=\s*true\s*$", text)
+
+
+def accept_eula(root: Path) -> None:
+    path = root / "eula.txt"
+    try:
+        text = path.read_text("utf-8", errors="replace")
+    except OSError:
+        text = ""
+    if re.search(r"(?mi)^\s*eula\s*=", text):
+        text = re.sub(r"(?mi)^\s*eula\s*=.*$", "eula=true", text)
+    else:
+        text = f"# Agreed to the Minecraft EULA ({EULA_URL}) through Fern\n" + text + "eula=true\n"
+    path.write_text(text, "utf-8")
+
+
+def start_args(install: ServerInstall, root: Path, java: str, memory: str | None = None) -> tuple[list[str], bool]:
+    """The command that starts the server, and whether ``memory`` (e.g. "4G") went into it.
+
+    Forge / NeoForge 1.17+ start through run.sh / run.bat, which take JVM options from
+    user_jvm_args.txt instead.
+    """
+    nogui = [] if install.software in PROXIES else ["nogui"]
+    mem = [f"-Xms{memory}", f"-Xmx{memory}"] if memory else []
+    if install.installer:
+        if os.name == "nt" and (root / "run.bat").exists():
+            return ["cmd", "/c", "run.bat", *nogui], False
+        if os.name != "nt" and (root / "run.sh").exists():
+            return ["sh", "run.sh", *nogui], False
+        if (root / "quilt-server-launch.jar").exists():
+            return [java, *mem, "-jar", "quilt-server-launch.jar", *nogui], bool(mem)
+        jar = next((f for f in install.files if f.endswith(".jar")), None)  # older Forge: forge-<ver>.jar
+        return ([java, *mem, "-jar", jar, *nogui], bool(mem)) if jar else ([], False)
+    return [java, *mem, "-jar", install.filename, *nogui], bool(mem)
+
+
+def run_foreground(args: list[str], cwd: Path) -> int:
+    """Run the server in this terminal until it stops; returns its exit code.
+
+    Ctrl+C reaches the server as well, which saves the worlds and stops by itself: Fern
+    ignores it meanwhile instead of killing the server half-way. (Ignored only once the
+    server has started: a JVM started with SIGINT ignored would not stop on Ctrl+C.)
+    """
+    proc = subprocess.Popen(args, cwd=cwd)
+    old = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        return proc.wait()
+    finally:
+        signal.signal(signal.SIGINT, old)
 
 
 def launch_command(install: ServerInstall, root: Path) -> str:

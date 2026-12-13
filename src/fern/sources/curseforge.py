@@ -1,5 +1,7 @@
 """CurseForge Core API client (requires an API key)."""
 
+import re
+from html import unescape
 from typing import Any
 
 import httpx
@@ -15,6 +17,10 @@ LOADER_TYPES = {"forge": 1, "fabric": 4, "quilt": 5, "neoforge": 6}
 LOADER_NAMES = {"Forge": "forge", "Fabric": "fabric", "Quilt": "quilt", "NeoForge": "neoforge"}
 RELEASE_TYPES = {1: "release", 2: "beta", 3: "alpha"}
 REL_REQUIRED, REL_OPTIONAL = 3, 2
+
+
+# CurseForge sortField: 2 popularity (used for "relevance"), 6 total downloads, 3 last updated, 11 released
+SORT_FIELDS = {"relevance": 2, "downloads": 6, "updated": 3, "newest": 11}
 
 
 class CurseForge:
@@ -47,12 +53,13 @@ class CurseForge:
     # --- projects -------------------------------------------------------
 
     async def search(
-        self, query: str, minecraft: str | None, loader: str | None, limit: int = 20, slug: str | None = None
+        self, query: str, minecraft: str | None, loader: str | None, limit: int = 20, slug: str | None = None,
+        sort: str = "relevance",
     ) -> list[Project]:
         params: dict[str, Any] = {
             "gameId": GAME_ID,
             "classId": CLASS_MODS,
-            "sortField": 2,  # popularity
+            "sortField": SORT_FIELDS.get(sort, 2),
             "sortOrder": "desc",
             "pageSize": limit,
         }
@@ -117,6 +124,10 @@ class CurseForge:
         data = await self._request("GET", f"/mods/{project_id}/files/{file_id}")
         return self._file(data) if data else None
 
+    async def changelog(self, project_id: str, file_id: str) -> str:
+        """A file's changelog as plain text (CurseForge serves HTML)."""
+        return html_to_text(await self._request("GET", f"/mods/{project_id}/files/{file_id}/changelog") or "")
+
     def _file(self, f: dict) -> ModFile:
         sha1 = next((h["value"] for h in f.get("hashes") or [] if h.get("algo") == 1), None)
         gv = f.get("gameVersions") or []
@@ -151,3 +162,13 @@ class CurseForge:
             f = match["file"]
             out[int(f["fileFingerprint"])] = self._file(f)
         return out
+
+
+def html_to_text(html: str) -> str:
+    """Rough plain text of CurseForge's HTML changelogs: line breaks and list items kept."""
+    text = re.sub(r"(?is)<(script|style)\b.*?</\1>", "", html)
+    text = re.sub(r"(?i)<br\s*/?>|</(p|div|h[1-6]|li|tr)>", "\n", text)
+    text = re.sub(r"(?i)<li[^>]*>", "- ", text)
+    text = unescape(re.sub(r"<[^>]+>", "", text)).replace("\xa0", " ")
+    lines = [line.rstrip() for line in text.splitlines()]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()

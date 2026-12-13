@@ -6,6 +6,7 @@ from pathlib import Path
 
 import tomli_w
 from fern.i18n import tr
+from fern.models import KIND_DIRS
 
 MANIFEST_NAME = "fern.toml"
 
@@ -31,6 +32,7 @@ class InstalledMod:
     disabled: bool = False  # file renamed to *.jar.disabled so the game skips it
     dependency: bool = False  # installed automatically as someone's dependency
     depends_on: list[str] = field(default_factory=list)  # project ids
+    kind: str | None = None  # "resourcepack" / "shader" / "datapack"; None = a mod or plugin
 
     @classmethod
     def from_dict(cls, data: dict) -> InstalledMod:
@@ -77,6 +79,7 @@ class Manifest:
     loader: str
     mods_dir: str = "mods"
     side: str | None = None  # "client" / "server" for mod environments; None = both
+    datapacks_dir: str | None = None  # set when the first data pack is added
     server: ServerInstall | None = None
     mods: list[InstalledMod] = field(default_factory=list)
 
@@ -87,6 +90,19 @@ class Manifest:
     @property
     def mods_path(self) -> Path:
         return self.root / self.mods_dir
+
+    def dir_name(self, kind: str | None) -> str:
+        """The folder, relative to the root, that holds entries of this kind."""
+        if kind == "datapack":
+            return self.datapacks_dir or "datapacks"
+        return KIND_DIRS.get(kind or "", self.mods_dir)
+
+    def dir_for(self, kind: str | None) -> Path:
+        return self.root / self.dir_name(kind)
+
+    def path_of(self, mod: InstalledMod) -> Path:
+        """Where the entry's file is on disk (with .disabled when it is disabled)."""
+        return self.dir_for(mod.kind) / mod.disk_name
 
     @classmethod
     def load(cls, path: Path) -> Manifest:
@@ -105,6 +121,7 @@ class Manifest:
                 loader=env["loader"],
                 mods_dir=env.get("mods_dir", "mods"),
                 side=env.get("side") or None,
+                datapacks_dir=env.get("datapacks_dir") or None,
             )
         except KeyError as e:
             raise ManifestError(tr('{path}: [environment] に {args} がありません', path=path, args=e.args[0])) from None
@@ -118,6 +135,8 @@ class Manifest:
         env = {"name": self.name, "minecraft": self.minecraft, "loader": self.loader, "mods_dir": self.mods_dir}
         if self.side:
             env["side"] = self.side
+        if self.datapacks_dir:
+            env["datapacks_dir"] = self.datapacks_dir
         data: dict = {"environment": env}
         if self.server:
             data["server"] = self.server.to_dict()

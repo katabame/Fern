@@ -8,7 +8,7 @@ import pytest
 from fern import server as server_sw
 from fern.config import Config
 from fern.core import Fern, FernError, init_environment
-from fern.manifest import Manifest
+from fern.manifest import Manifest, ServerInstall
 
 sha256 = lambda b: hashlib.sha256(b).hexdigest()
 sha1 = lambda b: hashlib.sha1(b).hexdigest()
@@ -289,3 +289,46 @@ async def test_forge_builds_come_from_maven_and_get_their_hash(tmp_path):
     assert ready.hashes == {"sha1": sha1(FORGE_INSTALLER)}
     assert ready.url.endswith("/1.21.1-52.0.3/forge-1.21.1-52.0.3-installer.jar")
     await fern.close()
+
+
+# ------------------------------------------------------------------- start
+
+
+async def test_start_command_and_eula(tmp_path, monkeypatch):
+    fern = await make(tmp_path, "paper")
+    with pytest.raises(FernError, match="管理されていません"):
+        fern.server_start()
+    await fern.install_server(await fern.latest_server())
+    monkeypatch.setattr(server_sw, "find_java", lambda: "/opt/java")
+    jar = fern.manifest.server.filename
+    assert fern.server_start("4g") == (["/opt/java", "-Xms4G", "-Xmx4G", "-jar", jar, "nogui"], True)
+    fern.config.server_memory = "2G"
+    assert fern.server_start()[0][1:3] == ["-Xms2G", "-Xmx2G"]
+    with pytest.raises(FernError, match="4G"):
+        fern.server_start("lots")
+
+    assert fern.needs_eula()
+    (tmp_path / "eula.txt").write_text("#By changing the setting below to TRUE ...\neula=false\n")
+    assert fern.needs_eula()
+    fern.accept_eula()
+    assert not fern.needs_eula()
+    assert (tmp_path / "eula.txt").read_text().endswith("eula=true\n")
+
+    (tmp_path / jar).unlink()
+    with pytest.raises(FernError, match="sync"):
+        fern.server_start()
+    await fern.close()
+
+
+def test_forge_scripts_take_memory_from_their_own_file(tmp_path):
+    install = ServerInstall("forge", "52.0.1", "52.0.1", "u", "forge-installer.jar", installer=["--installServer"])
+    (tmp_path / "run.sh").write_text("")
+    (tmp_path / "run.bat").write_text("")
+    args, applied = server_sw.start_args(install, tmp_path, "java", "4G")
+    assert not applied and "run" in " ".join(args) and args[-1] == "nogui"
+
+
+def test_proxies_need_no_eula(tmp_path):
+    install = ServerInstall("velocity", "3.4.0", "1", "u", "velocity.jar")
+    assert not server_sw.needs_eula(install, tmp_path)
+    assert server_sw.start_args(install, tmp_path, "java")[0] == ["java", "-jar", "velocity.jar"]

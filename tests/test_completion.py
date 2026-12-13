@@ -57,7 +57,7 @@ def env(tmp_path):
     ("/", ["fern", "-"], {"-C", "--dir", "-V", "--version", "-h", "--help"}),
     ("/", ["fern", "init", "--loader", "fa"], {"fabric"}),
     ("/", ["fern", "init", "--loader", "=", "qu"], {"quilt"}),  # bash splits --loader=qu at "="
-    ("/", ["fern", "server", ""], {"status", "install", "update", "versions", "switch", "remove"}),
+    ("/", ["fern", "server", ""], {"status", "install", "update", "versions", "switch", "start", "remove"}),
     ("/", ["fern", "server", "install", ""], set()),
     ("/", ["fern", "completion", "p"], {"powershell"}),
     ("/", ["fern", "bogus", ""], set()),

@@ -83,8 +83,6 @@ EN: dict[str, str] = {
         '[green]✓[/] Installed {server_line}',
     '起動: [cyan]{launch}[/]':
         'Start with: [cyan]{launch}[/]',
-    '[dim]初回起動後、Minecraft の EULA に同意する場合は eula.txt を eula=true にしてください[/]':
-        '[dim]After the first start, set eula=true in eula.txt if you accept the Minecraft EULA[/]',
     '[green]✓[/] Fern {version__} は最新です':
         '[green]✓[/] Fern {version__} is up to date',
     '{executable} を更新しますか?':
@@ -545,8 +543,6 @@ EN: dict[str, str] = {
         'Sides',
     'カテゴリ':
         'Categories',
-    '[yellow]使い方:[/] /add <slug|名前|URL> …':
-        '[yellow]Usage:[/] /add <slug|name|URL> …',
     "[yellow]![/] '{a}' はインストールされていません":
         "[yellow]![/] '{a}' is not installed",
     '{x}: {a}':
@@ -559,8 +555,6 @@ EN: dict[str, str] = {
         'Saved the CurseForge API key',
     'CurseForge API キーを削除しました':
         'Removed the CurseForge API key',
-    '[yellow]使い方:[/] /server \\[install|update]  [dim](削除は CLI: fern server remove)[/]':
-        '[yellow]Usage:[/] /server \\[install|update]  [dim](to remove it, use the CLI: fern server remove)[/]',
     '[yellow]使い方:[/] /versions <mod> または /versions server':
         '[yellow]Usage:[/] /versions <mod> or /versions server',
     '[yellow]不明なコマンド:[/] /{cmd}  [dim](/help で一覧)[/]':
@@ -671,8 +665,6 @@ EN: dict[str, str] = {
         'Installing {software}',
     '[green]✓[/] {line} を導入しました  [dim]起動: {launch}[/]':
         '[green]✓[/] Installed {line}  [dim]start with: {launch}[/]',
-    '[dim]初回起動後、EULA に同意する場合は eula.txt を eula=true にしてください[/]':
-        '[dim]After the first start, set eula=true in eula.txt if you accept the EULA[/]',
     'バージョン一覧を取得中':
         'Fetching the version list',
     '[yellow]![/] {mc} / {loader} 用のバージョンがありません':
@@ -819,4 +811,216 @@ EN: dict[str, str] = {
         '[yellow]Usage:[/] /config \\[{keys}] <value>',
     '[yellow]使い方:[/] /config {key} {hint}':
         '[yellow]Usage:[/] /config {key} {hint}',
+    'その Mod を必要としている Mod を表示':
+        'Show which mods need a mod',
+    '直接追加':
+        'Added by hand',
+    '  [dim](直接追加)[/]':
+        '  [dim](added by hand)[/]',
+    '  [dim]この Mod が必要とするもの: {items}[/]':
+        '  [dim]It needs: {items}[/]',
+    '  [yellow]どの Mod からも必要とされていません[/] [dim](`fern remove {slug}` で削除できます)[/]':
+        '  [yellow]Nothing needs it any more[/] [dim](remove it with `fern remove {slug}`)[/]',
+    '  [dim]ほかの Mod からは必要とされていません[/]':
+        '  [dim]No other mod needs it[/]',
+    '[yellow]使い方:[/] /why <mod>':
+        '[yellow]Usage:[/] /why <mod>',
+    '更新内容を表示 (引数なしで、更新がある Mod すべて)':
+        'Show what changed (every mod with an update, without arguments)',
+    '[green]✓[/] {name} {version} は最新です':
+        '[green]✓[/] {name} {version} is up to date',
+    '(変更内容は書かれていません)':
+        '(no changelog)',
+    '… ほか {n} 行':
+        '… {n} more lines',
+    '更新内容を取得中':
+        'Fetching changelogs',
+    '\n更新内容\n':
+        '\nChangelog\n',
+    '[dim]更新はありません (c で確認)[/]':
+        '[dim]No updates (press c to check)[/]',
+    '並び順は {choices} のいずれかです':
+        'The order must be one of {choices}',
+    'カテゴリでの絞り込みは Modrinth だけで使えます':
+        'Filtering by category works with Modrinth only',
+    '並び順 (既定: relevance)':
+        'Order (default: relevance)',
+    'Modrinth のカテゴリで絞り込む (例: optimization)':
+        'Only this Modrinth category (e.g. optimization)',
+    '検索の並び順 (downloads / updated / newest)':
+        'Search order (downloads / updated / newest)',
+    'Modrinth のカテゴリで絞り込む':
+        'Only this Modrinth category',
+    '環境: {old} → {new}':
+        'Setup: {old} → {new}',
+    'side: {old} → {new}':
+        'side: {old} → {new}',
+    'サーバー本体: {old} → {new}':
+        'Server: {old} → {new}',
+    '元に戻せる変更がありません':
+        'Nothing to undo',
+    '[cyan]~[/] {name}: 固定':
+        '[cyan]~[/] {name}: pinned',
+    '[cyan]~[/] {name}: 固定を解除':
+        '[cyan]~[/] {name}: unpinned',
+    '[cyan]~[/] {name}: 無効化':
+        '[cyan]~[/] {name}: disabled',
+    '[cyan]~[/] {name}: 有効化':
+        '[cyan]~[/] {name}: enabled',
+    '直前の変更 [dim]({when})[/]:':
+        'Latest change [dim]({when})[/]:',
+    '[green]✓[/] 元に戻しました [dim]({when} の状態)[/]':
+        '[green]✓[/] Undone [dim](back to {when})[/]',
+    '  [dim](fern.toml の書式だけの変更)[/]':
+        '  [dim](only the layout of fern.toml changed)[/]',
+    '[dim]元に戻せる変更はありません[/]':
+        '[dim]Nothing to undo[/]',
+    '  [dim]追加されていたファイル {n} 件を {backup} に移動しました[/]':
+        '  [dim]Moved {n} added file(s) to {backup}[/]',
+    '  [yellow]![/] {path} を戻せませんでした [dim](`fern sync` で再取得)[/]':
+        "  [yellow]![/] Couldn't put back {path} [dim](fetch it again with `fern sync`)[/]",
+    '  [cyan]← fern undo で戻すもの[/]':
+        '  [cyan]← what fern undo reverts[/]',
+    '直前の変更を元に戻す':
+        'Undo the latest change',
+    '元に戻せる変更の一覧':
+        'List the changes that can be undone',
+    'この変更を元に戻しますか?':
+        'Undo this change?',
+    '直前の変更を元に戻す (list で一覧)':
+        'Undo the latest change (list: show them)',
+    '↶ 元に戻す · {when}':
+        '↶ Undo · {when}',
+    'server-memory  = {memory}  [dim](fern server start のメモリ)[/]':
+        'server-memory  = {memory}  [dim](memory for fern server start)[/]',
+    'Java の既定':
+        "Java's default",
+    'メモリは 4G や 2048M のように指定してください: {memory}':
+        'Give the memory as a size like 4G or 2048M: {memory}',
+    'サーバーの起動に Java が必要です (PATH か JAVA_HOME に設定してください)':
+        'Starting the server needs Java (put it on PATH or set JAVA_HOME)',
+    'サーバー本体のファイルがありません (`fern sync` で再取得)':
+        "The server's files are missing (fetch them again with `fern sync`)",
+    '起動: [cyan]{command}[/]  [dim](停止は stop または Ctrl+C)[/]':
+        'Starting: [cyan]{command}[/]  [dim](stop it with stop or Ctrl+C)[/]',
+    '[dim]サーバーが終了しました (終了コード {code})[/]':
+        '[dim]The server stopped (exit code {code})[/]',
+    'start: 割り当てるメモリ (例: 4G。既定は設定の server-memory)':
+        'start: memory to give it (e.g. 4G; default: the server-memory setting)',
+    'start: Minecraft の EULA に同意して起動':
+        'start: agree to the Minecraft EULA and start',
+    'Minecraft サーバーの起動には EULA への同意が必要です: [cyan]{url}[/]':
+        'Running a Minecraft server requires agreeing to the EULA: [cyan]{url}[/]',
+    '[yellow]![/] {software} のメモリは user_jvm_args.txt で設定します (-Xmx4G など)':
+        '[yellow]![/] {software} takes its memory from user_jvm_args.txt (e.g. -Xmx4G)',
+    'EULA に同意しますか? (eula.txt を eula=true にします)':
+        'Do you agree to the EULA? (sets eula=true in eula.txt)',
+    '起動: {command}  (停止は stop または Ctrl+C)':
+        'Starting: {command}  (stop it with stop or Ctrl+C)',
+    '\nサーバーが終了しました (終了コード {code})。Enter で Fern に戻ります':
+        '\nThe server stopped (exit code {code}). Press Enter to return to Fern',
+    '[yellow]![/] この端末では TUI から起動できません。CLI で実行してください: [cyan]fern server start[/]':
+        "[yellow]![/] This terminal can't run the server from the TUI. Use the CLI: [cyan]fern server start[/]",
+    '[yellow]使い方:[/] /server \\[install|update|start]  [dim](削除は CLI: fern server remove)[/]':
+        '[yellow]Usage:[/] /server \\[install|update|start]  [dim](to remove it, use the CLI: fern server remove)[/]',
+    '! {software} のメモリは user_jvm_args.txt で設定します (-Xmx4G など)':
+        '! {software} takes its memory from user_jvm_args.txt (e.g. -Xmx4G)',
+    '[dim]`fern server start` で起動できます (初回は Minecraft の EULA への同意を確認します)[/]':
+        '[dim]Start it with `fern server start` (the first time, it asks you to agree to the Minecraft EULA)[/]',
+    '[dim]/server start で起動できます (初回は Minecraft の EULA への同意を確認します)[/]':
+        '[dim]Start it with /server start (the first time, it asks you to agree to the Minecraft EULA)[/]',
+    '種類は {choices} のいずれかです':
+        'The type must be one of {choices}',
+    '{kind}はクライアントで使うものです。サーバー環境には入れられません':
+        "A {kind} is for the client; it can't go into a server setup",
+    'リソースパック・シェーダー・データパックは Modrinth だけで扱えます':
+        'Resource packs, shaders and data packs come from Modrinth only',
+    '{name} は{kind}ではありません':
+        '{name} is not a {kind}',
+    'リソースパック':
+        'resource pack',
+    'シェーダー':
+        'shader',
+    'データパック':
+        'data pack',
+    'リソースパック・シェーダー・データパックを検索 (Modrinth)':
+        'Search for resource packs, shaders or data packs (Modrinth)',
+    'リソースパック・シェーダー・データパックを追加 (Modrinth)':
+        'Add resource packs, shaders or data packs (Modrinth)',
+    '[yellow]検索する語か、--sort / --category / --type を指定してください[/]':
+        '[yellow]Give words to search for, or --sort / --category / --type[/]',
+    'リソースパック (resourcepack)・シェーダー (shader)・データパック (datapack) を追加':
+        'Add a resource pack (resourcepack), shader (shader) or data pack (datapack)',
+    '[yellow]使い方:[/] /add \\[type:resourcepack|shader|datapack] <slug|名前|URL> …':
+        '[yellow]Usage:[/] /add \\[type:resourcepack|shader|datapack] <slug|name|URL> …',
+    '[dim]データパックは datapacks/ に置きます。ワールドの datapacks フォルダにコピーするか、fern.toml の datapacks_dir を変更してください[/]':
+        "[dim]Data packs go to datapacks/. Copy them into a world's datapacks folder, or change datapacks_dir in fern.toml[/]",
+    '[green]✓[/] ダウンロード {downloaded} 件 · 同梱ファイル {overrides} 件 · Fern の管理対象に {added} 件':
+        '[green]✓[/] Downloaded {downloaded} · bundled files {overrides} · now managed by Fern {added}',
+    '[dim]{path} に取り込みます[/]':
+        '[dim]Importing into {path}[/]',
+    '[dim]{root} に新しい環境を作成して取り込みます[/]':
+        '[dim]Creating a new setup in {root} for it[/]',
+    '[dim]{SIDE_LABEL}環境では使わないファイル {n} 件を除きました[/]':
+        "[dim]Left out {n} file(s) a {SIDE_LABEL} setup doesn't use[/]",
+    '[dim]上書きしたファイルの元の内容: {backup}[/]':
+        '[dim]The files it overwrote are in {backup}[/]',
+    '[yellow]?[/] {u} [dim](どのソースでも識別できないため管理対象外)[/]':
+        "[yellow]?[/] {u} [dim](no source knows it, so Fern doesn't manage it)[/]",
+    'Modrinth のモッドパック (.mrpack) を取り込む (環境がなければ作成)':
+        'Import a Modrinth modpack (.mrpack), creating the setup if there is none',
+    '新しく作る環境の種類 (client / server)':
+        'Kind of setup to create (client / server)',
+    'この環境を Modrinth のモッドパック (.mrpack) に書き出す':
+        'Export this setup as a Modrinth modpack (.mrpack)',
+    '出力先 (既定: <名前>-<版>.mrpack)':
+        'Output file (default: <name>-<version>.mrpack)',
+    'パックの版 (既定: 1.0.0)':
+        'Pack version (default: 1.0.0)',
+    '{n} ファイル':
+        '{n} files',
+    '取り込みますか?':
+        'Import it?',
+    '[green]✓[/] {path} を書き出しました [dim](ダウンロード {files} 件 · 同梱 {overrides} 件)[/]':
+        '[green]✓[/] Wrote {path} [dim]({files} to download · {overrides} bundled)[/]',
+    '一緒に同梱するファイル・フォルダ (例: config。複数指定可)':
+        'Files or folders to bundle as well (e.g. config; repeatable)',
+    '[yellow]![/] {name} は含めませんでした ({why})':
+        '[yellow]![/] Left out {name} ({why})',
+    'Minecraft のパックではありません':
+        'Not a Minecraft pack',
+    'パックの Minecraft / ローダーのバージョンがわかりません':
+        "The pack doesn't say its Minecraft / loader versions",
+    'このパックは {minecraft} / {loader} 用です (この環境は {mc} / {env_loader})':
+        'This pack is for {minecraft} / {loader} (this setup is {mc} / {env_loader})',
+    '{loader} の {mc} 用のバージョンが見つかりません':
+        'No {loader} version for {mc}',
+    '.mrpack にできるのは Fabric / Quilt / Forge / NeoForge の環境だけです':
+        'Only Fabric / Quilt / Forge / NeoForge setups can become a .mrpack',
+    '{path} が見つかりません':
+        '{path} not found',
+    '{path} に {index} がありません (.mrpack ではありません)':
+        '{path} has no {index} (not a .mrpack)',
+    '{path} を読み込めません: {e}':
+        "Can't read {path}: {e}",
+    '{path}: 環境の外を指すため無視しました':
+        '{path}: ignored, as it points outside the setup',
+    'ファイルがありません (`fern sync` で再取得)':
+        'file missing (fetch it again with `fern sync`)',
+    'ダウンロード先がありません':
+        'no download URL',
+    'Modrinth のモッドパック (.mrpack) を取り込む':
+        'Import a Modrinth modpack (.mrpack)',
+    'この環境を .mrpack に書き出す (config などの同梱は CLI: fern export -i)':
+        'Export this setup as a .mrpack (to bundle config etc., use the CLI: fern export -i)',
+    'この環境を .mrpack に書き出す':
+        'Export this setup as a .mrpack',
+    '書き出し中: {path}':
+        'Exporting: {path}',
+    '取り込み中: {name}':
+        'Importing: {name}',
+    '[yellow]使い方:[/] /import <file.mrpack>':
+        '[yellow]Usage:[/] /import <file.mrpack>',
+    'server-memory は 4G や 2048M のように指定します (none で Java の既定)':
+        "server-memory takes a size like 4G or 2048M (none: Java's default)",
 }

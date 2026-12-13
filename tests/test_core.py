@@ -7,7 +7,9 @@ import httpx
 import pytest
 
 from fern.config import Config
-from fern.core import Fern, FernError, init_environment
+from fern.core import Fern, FernError, init_environment, split_filters
+from fern.manifest import InstalledMod, Manifest
+from fern.hashing import murmur2
 from fern.sources import compatible_loaders
 from fern.sources import hangar as hangar_source
 
@@ -34,6 +36,7 @@ def mr_version(pid, vid, name, data, deps=(), vtype="release", date="2026-01-01"
         "files": [{"filename": f"{pid}-{name}.jar", "primary": True, "size": len(data),
                    "url": f"https://cdn.modrinth.com/{pid}/{vid}.jar", "hashes": {"sha1": sha(data)}}],
         "dependencies": [{"project_id": d, "dependency_type": "required"} for d in deps],
+        "changelog": f"- changes in {name}",
     }
 
 
@@ -56,6 +59,13 @@ MR_PROJECTS = {
              "client_side": "required", "server_side": "unsupported"},
     "needsclient": {"id": "NNNN", "slug": "needsclient", "title": "Needs Client", "project_type": "mod",
                     "client_side": "optional", "server_side": "optional"},
+    "faithful": {"id": "RRRR", "slug": "faithful", "title": "Faithful", "project_type": "resourcepack"},
+    "RRRR": {"id": "RRRR", "slug": "faithful", "title": "Faithful", "project_type": "resourcepack"},
+    "glow": {"id": "HHHH", "slug": "glow", "title": "Glow", "project_type": "shader"},
+    "HHHH": {"id": "HHHH", "slug": "glow", "title": "Glow", "project_type": "shader"},
+    # data packs are "mod" projects with datapack files (often next to mod builds)
+    "terra": {"id": "TTTT", "slug": "terra", "title": "Terra", "project_type": "mod"},
+    "TTTT": {"id": "TTTT", "slug": "terra", "title": "Terra", "project_type": "mod"},
 }
 MR_VERSIONS = {
     "AAAA": [mr_version("AAAA", "a2", "2.0-beta", b"newer-beta", vtype="beta", date="2026-03-01"),
@@ -72,6 +82,10 @@ MR_VERSIONS = {
     "NNNN": [mr_version("NNNN", "n1", "1.0", JAR_A, deps=["SSSS"])],
     "PPPP": [mr_version("PPPP", "p2", "2.0-folia", b"folia-only", date="2026-03-01", loaders=("folia",)),
              mr_version("PPPP", "p1", "1.0", JAR_PLUGIN, loaders=("bukkit", "spigot", "paper"))],
+    "RRRR": [mr_version("RRRR", "r1", "1.0", b"pack-bytes", loaders=("minecraft",))],
+    "HHHH": [mr_version("HHHH", "h1", "1.0", b"shader-bytes", loaders=("iris", "optifine"))],
+    "TTTT": [mr_version("TTTT", "t2", "2.0", b"terra-mod", loaders=("fabric",), date="2026-02-01"),
+             mr_version("TTTT", "t1", "2.0-dp", b"terra-dp", loaders=("datapack",))],
 }
 CF_MOD = {"id": 777, "slug": "oldonly", "name": "Old Only", "summary": "cf", "downloadCount": 5,
           "authors": [{"name": "x"}], "links": {"websiteUrl": "https://cf/oldonly"}}
@@ -168,6 +182,23 @@ def handler(request: httpx.Request) -> httpx.Response:
             body = json.loads(request.content)
             out = {h: MR_VERSIONS["AAAA"][1] for h in body["hashes"] if h == sha(JAR_A)}
             return httpx.Response(200, json=out)
+        if path == "/v2/version_files":
+            body = json.loads(request.content)
+            out: dict = {}
+            for v in (v for vs in MR_VERSIONS.values() for v in vs):
+                for f in v["files"]:
+                    if f["hashes"]["sha1"] in body["hashes"]:
+                        out.setdefault(f["hashes"]["sha1"], v)  # the first project using these bytes
+            return httpx.Response(200, json=out)
+    if url.host == "meta.fabricmc.net":
+        if path.startswith("/v2/versions/loader/"):
+            return httpx.Response(200, json=[{"loader": {"version": "0.16.9", "stable": True}}])
+        if path == "/v2/versions/installer":
+            return httpx.Response(200, json=[{"version": "1.0.1", "stable": True}])
+    if url.host == "api.curseforge.com" and path.startswith("/v1/fingerprints/"):
+        fp = murmur2(JAR_CF.translate(None, bytes((9, 10, 13, 32))), 1)
+        hit = fp in json.loads(request.content)["fingerprints"]
+        return httpx.Response(200, json={"data": {"exactMatches": [{"file": CF_FILE | {"fileFingerprint": fp}}] if hit else []}})
     if url.host == "api.curseforge.com":
         assert request.headers["x-api-key"] == "test-key"
         if path == "/v1/mods/search":
@@ -178,10 +209,13 @@ def handler(request: httpx.Request) -> httpx.Response:
             return httpx.Response(200, json={"data": [CF_FILE] if ok else []})
         if path == "/v1/mods/777":
             return httpx.Response(200, json={"data": CF_MOD})
+        if path == "/v1/mods/777/files/9001/changelog":
+            return httpx.Response(200, json={"data": "<ul><li>Fixed &amp; improved</li></ul>"})
     downloads = {
         "/AAAA/a1.jar": JAR_A, "/DDDD/d1.jar": JAR_DEP, "/oldonly-3.0.jar": JAR_CF,
         "/AAAA/a0.jar": JAR_A_OLD, "/AAAA/a05.jar": JAR_A_PREV, "/AAAA/a2.jar": b"newer-beta", "/DDDD/d0.jar": JAR_DEP_OLD, "/PPPP/p1.jar": JAR_PLUGIN,
-        "/SSSS/s1.jar": JAR_CLIENT, "/50/501.jar": JAR_HANGAR, "/51/510.jar": JAR_HANGAR_DEP, "/52/520.jar": JAR_HANGAR,
+        "/SSSS/s1.jar": JAR_CLIENT, "/RRRR/r1.jar": b"pack-bytes", "/HHHH/h1.jar": b"shader-bytes",
+        "/TTTT/t1.jar": b"terra-dp", "/TTTT/t2.jar": b"terra-mod", "/50/501.jar": JAR_HANGAR, "/51/510.jar": JAR_HANGAR_DEP, "/52/520.jar": JAR_HANGAR,
     }
     if path in downloads and path not in BROKEN:
         return httpx.Response(200, content=downloads[path])
@@ -547,3 +581,260 @@ async def test_switch_rejects_current_and_unknown_versions(fern):
         await fern.plan_switch("alpha", "9.9")
     with pytest.raises(FernError, match="インストールされていません"):
         await fern.plan_switch("nothing", "1.0")
+
+
+# ----------------------------------------------------------------------- why
+
+
+def _mod(slug: str, pid: str, deps=(), dependency=False) -> InstalledMod:
+    return InstalledMod(slug, slug.title(), "modrinth", pid, "v", "1.0", f"{slug}.jar",
+                        dependency=dependency, depends_on=list(deps))
+
+
+async def test_why_follows_chains_up_to_mods_added_by_hand(fern):
+    fern.manifest.mods = [
+        _mod("alpha", "AAAA", ["DDDD"]),
+        _mod("gamma", "GGGG", ["BBBB"]),
+        _mod("beta", "BBBB", ["DDDD"], dependency=True),
+        _mod("libdep", "DDDD", dependency=True),
+    ]
+    mod, chains = fern.why("libdep")
+    assert mod.slug == "libdep"
+    assert [[m.slug for m in c] for c in chains] == [["alpha"], ["beta", "gamma"]]
+    assert fern.why("gamma")[1] == []
+
+
+async def test_why_stops_at_cycles(fern):
+    fern.manifest.mods = [_mod("a", "A", ["B"]), _mod("b", "B", ["A"], dependency=True)]
+    assert [[m.slug for m in c] for c in fern.why("b")[1]] == [["a"]]
+
+
+# ----------------------------------------------------------------- changelog
+
+
+async def test_changelog_lists_versions_up_to_the_update(fern):
+    fern.manifest.mods = [InstalledMod("alpha", "Alpha", "modrinth", "AAAA", "a05", "0.95", "a.jar", published="2026-01-15")]
+    mod, files = await fern.changelog("alpha")
+    # the beta in between is left out, as `update` wouldn't install it
+    assert [(f.version, f.changelog) for f in files] == [("1.0", "- changes in 1.0")]
+    fern.config.allow_prerelease = True
+    _, files = await fern.changelog("alpha")
+    assert [f.version for f in files] == ["2.0-beta", "1.0"]
+
+
+async def test_changelog_is_empty_when_up_to_date(fern):
+    fern.manifest.mods = [InstalledMod("alpha", "Alpha", "modrinth", "AAAA", "a1", "1.0", "a.jar", published="2026-02-01")]
+    assert (await fern.changelog("alpha"))[1] == []
+
+
+async def test_changelog_converts_curseforge_html(fern):
+    fern.manifest.mods = [InstalledMod("oldonly", "Old Only", "curseforge", "777", "1", "2.0", "o.jar", published="2026-01-01")]
+    _, files = await fern.changelog("oldonly")
+    assert [(f.version, f.changelog) for f in files] == [("OldOnly 3.0", "- Fixed & improved")]
+
+
+# ------------------------------------------------------------- search filters
+
+
+def test_split_filters_takes_out_sort_and_category():
+    f = split_filters("fast sort:Downloads cat:optimization render type:shader")
+    assert (f.query, f.sort, f.category, f.kind) == ("fast render", "downloads", "optimization", "shader")
+    f = split_filters("https://modrinth.com/mod/sodium")
+    assert (f.query, f.sort, f.category, f.kind) == ("https://modrinth.com/mod/sodium", "relevance", None, None)
+
+
+async def test_search_passes_sort_and_category(fern):
+    REQUESTS.clear()
+    await fern.search("", sort="downloads", category="optimization")
+    mr = next(r for r in REQUESTS if r.url.path == "/v2/search")
+    assert mr.url.params["index"] == "downloads"
+    assert ["categories:optimization"] in json.loads(mr.url.params["facets"])
+    # categories are Modrinth's, so CurseForge isn't asked
+    assert not any(r.url.host == "api.curseforge.com" for r in REQUESTS)
+
+
+async def test_search_sort_maps_to_curseforge(fern):
+    REQUESTS.clear()
+    await fern.search("x", sort="updated")
+    cf = next(r for r in REQUESTS if r.url.path == "/v1/mods/search")
+    assert cf.url.params["sortField"] == "3"
+
+
+async def test_search_rejects_unknown_sort(fern):
+    with pytest.raises(FernError):
+        await fern.search("x", sort="stars")
+
+
+# ---------------------------------------------------------------------- undo
+
+
+def _jars(fern) -> list[str]:
+    return sorted(p.name for p in fern.manifest.mods_path.iterdir())
+
+
+async def test_undo_takes_back_an_install(fern):
+    assert not await fern.execute(await fern.plan_install(["alpha"]))
+    (snap, changes), = fern.history.entries()
+    assert changes == ["[green]+[/] Alpha 1.0", "[green]+[/] Lib Dep 1.0"]
+    res = fern.undo()
+    assert fern.manifest.mods == [] and _jars(fern) == []
+    # the added jars are set aside, not deleted
+    assert sorted(res.moved) == ["mods/AAAA-1.0.jar", "mods/DDDD-1.0.jar"]
+    assert (res.backup / "mods" / "AAAA-1.0.jar").read_bytes() == JAR_A
+    assert not fern.history.snapshots()
+
+
+async def test_undo_restores_the_replaced_jar(fern):
+    assert not await fern.execute(await fern.plan_install(["alpha"]))
+    assert not await fern.execute(await fern.plan_switch("alpha", "0.95"))
+    assert _jars(fern) == ["AAAA-0.95.jar", "DDDD-1.0.jar"]
+    fern.undo()
+    assert _jars(fern) == ["AAAA-1.0.jar", "DDDD-1.0.jar"]
+    assert (fern.manifest.mods_path / "AAAA-1.0.jar").read_bytes() == JAR_A
+    alpha = fern.manifest.find("alpha")
+    assert (alpha.version, alpha.pinned) == ("1.0", False)
+    # one more step back: before the install
+    fern.undo()
+    assert _jars(fern) == []
+    with pytest.raises(FernError):
+        fern.undo()
+
+
+async def test_undo_reverses_remove_and_toggle(fern):
+    assert not await fern.execute(await fern.plan_install(["alpha"]))
+    fern.toggle("alpha")
+    fern.remove(["libdep"])
+    assert _jars(fern) == ["AAAA-1.0.jar.disabled"]
+    fern.undo()
+    assert _jars(fern) == ["AAAA-1.0.jar.disabled", "DDDD-1.0.jar"]
+    res = fern.undo()
+    assert _jars(fern) == ["AAAA-1.0.jar", "DDDD-1.0.jar"] and not fern.manifest.find("alpha").disabled
+    assert not res.moved  # the disabled jar is renamed back, not set aside
+
+
+async def test_nothing_is_recorded_when_nothing_changes(fern):
+    assert not await fern.execute(await fern.plan_install(["alpha"]))
+    plan = await fern.plan_install(["alpha"])  # already installed
+    await fern.execute(plan)
+    fern.set_pinned("alpha", False)  # already unpinned
+    assert len(fern.history.snapshots()) == 1
+
+
+async def test_migration_is_one_undo_step(fern):
+    assert not await fern.execute(await fern.plan_install(["alpha"]))
+    res = await fern.migrate(await fern.plan_migration("1.20.1"))
+    assert not res.rolled_back
+    assert len(fern.history.snapshots()) == 2
+    fern.undo()
+    assert (fern.mc, _jars(fern)) == ("1.21.1", ["AAAA-1.0.jar", "DDDD-1.0.jar"])
+
+
+# ------------------------------------------------ resource packs, shaders, data packs
+
+
+async def test_packs_go_to_their_own_folders(fern):
+    plan = await fern.plan_install(["faithful", "glow", "https://modrinth.com/datapack/terra"])
+    assert [(c.project.slug, c.project.kind, c.file.version) for c in plan.changes] == [
+        ("faithful", "resourcepack", "1.0"), ("glow", "shader", "1.0"), ("terra", "datapack", "2.0-dp"),
+    ]
+    assert not await fern.execute(plan)
+    root = fern.manifest.root
+    assert (root / "resourcepacks" / "RRRR-1.0.jar").read_bytes() == b"pack-bytes"
+    assert (root / "shaderpacks" / "HHHH-1.0.jar").exists()
+    assert (root / "datapacks" / "TTTT-2.0-dp.jar").read_bytes() == b"terra-dp"
+    assert not any(fern.manifest.mods_path.iterdir())
+    # kept across a reload, and found again by toggle / remove
+    reloaded = Manifest.load(fern.manifest.path)
+    assert {m.slug: m.kind for m in reloaded.mods} == {"faithful": "resourcepack", "glow": "shader", "terra": "datapack"}
+    fern.toggle("faithful")
+    assert (root / "resourcepacks" / "RRRR-1.0.jar.disabled").exists()
+    fern.remove(["terra"])
+    assert not (root / "datapacks" / "TTTT-2.0-dp.jar").exists()
+
+
+async def test_data_pack_needs_the_type_unless_the_url_says_so(fern):
+    plan = await fern.plan_install(["terra"])
+    assert [(c.project.kind, c.file.version) for c in plan.changes] == [(None, "2.0")]  # the mod build
+    plan = await fern.plan_install(["terra"], kind="datapack")
+    assert [(c.project.kind, c.file.version) for c in plan.changes] == [("datapack", "2.0-dp")]
+    plan = await fern.plan_install(["alpha"], kind="shader")
+    assert not plan.changes and "シェーダー" in plan.problems[0]
+
+
+async def test_pack_updates_use_the_pack_loader(fern):
+    assert not await fern.execute(await fern.plan_install(["terra"], kind="datapack"))
+    plan = await fern.plan_updates()
+    assert not plan.changes and not plan.problems  # the newer mod build isn't an update for the data pack
+
+
+async def test_client_packs_are_refused_on_servers(paper):
+    plan = await paper.plan_install(["faithful"])
+    assert not plan.changes and "サーバー環境" in plan.problems[0]
+    plan = await paper.plan_install(["terra"], kind="datapack")
+    assert [c.file.version for c in plan.changes] == ["2.0-dp"]
+    assert paper.manifest.datapacks_dir == "world/datapacks"
+
+
+async def test_undo_puts_packs_back(fern):
+    assert not await fern.execute(await fern.plan_install(["faithful"]))
+    fern.remove(["faithful"])
+    fern.undo()
+    assert (fern.manifest.root / "resourcepacks" / "RRRR-1.0.jar").exists()
+
+
+# -------------------------------------------------------------------- .mrpack
+
+
+async def test_mrpack_round_trip(fern, tmp_path_factory):
+    import zipfile
+
+    from fern import mrpack
+
+    assert not await fern.execute(await fern.plan_install(["alpha", "oldonly", "faithful"]))
+    assert not await fern.execute(await fern.plan_install(["terra"], kind="datapack"))
+    (fern.manifest.root / "config").mkdir()
+    (fern.manifest.root / "config" / "alpha.toml").write_text("x = 1")
+    out = fern.manifest.root / "out" / "pack.mrpack"
+    res = await fern.export_mrpack(out, "2.0", include=["config"])
+    assert (res.files, res.overrides) == (4, 2)  # alpha, libdep, faithful, terra / oldonly (CurseForge), config
+    with zipfile.ZipFile(out) as z:
+        index = json.loads(z.read("modrinth.index.json"))
+        assert sorted(z.namelist()) == ["modrinth.index.json", "overrides/config/alpha.toml", "overrides/mods/oldonly-3.0.jar"]
+    assert index["dependencies"] == {"minecraft": "1.21.1", "fabric-loader": "0.16.9"}
+    assert {f["path"] for f in index["files"]} == {
+        "mods/AAAA-1.0.jar", "mods/DDDD-1.0.jar", "resourcepacks/RRRR-1.0.jar", "datapacks/TTTT-2.0-dp.jar"
+    }
+    assert all(len(f["hashes"]["sha512"]) == 128 for f in index["files"])
+
+    other = tmp_path_factory.mktemp("other")
+    manifest = init_environment(other, "o", "1.21.1", "fabric")
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    async with Fern(manifest, Config(curseforge_api_key="test-key"), client) as f2:
+        res = await f2.import_mrpack(out)
+        assert (res.downloaded, res.overrides, res.errors) == (4, 2, [])
+        assert (other / "config" / "alpha.toml").read_text() == "x = 1"
+        assert {(m.slug, m.kind) for m in f2.manifest.mods} == {
+            ("alpha", None), ("libdep", None), ("faithful", "resourcepack"), ("oldonly", None), ("terra", "datapack")
+        }
+        # one undo step takes the whole import back
+        f2.undo()
+        assert f2.manifest.mods == []
+        with pytest.raises(mrpack.PackError, match="1.21.1 / fabric"):
+            f2.manifest.minecraft = "1.20.1"
+            await f2.import_mrpack(out)
+
+
+async def test_mrpack_rejects_paths_outside_the_setup(fern):
+    import zipfile
+
+    pack = fern.manifest.root / "evil.mrpack"
+    with zipfile.ZipFile(pack, "w") as z:
+        z.writestr("modrinth.index.json", json.dumps({
+            "game": "minecraft", "dependencies": {"minecraft": "1.21.1", "fabric-loader": "0.16.9"},
+            "files": [{"path": "../escape.jar", "hashes": {"sha1": "x"}, "downloads": ["https://cdn.modrinth.com/AAAA/a1.jar"]}],
+        }))
+        z.writestr("overrides/../../escape.txt", "no")
+    res = await fern.import_mrpack(pack)
+    assert len(res.errors) == 2 and res.downloaded == 0
+    assert not (fern.manifest.root.parent / "escape.jar").exists()
+    assert not (fern.manifest.root.parent.parent / "escape.txt").exists()

@@ -20,6 +20,7 @@ _COMPATIBLE = {
     "paper": ["paper", "spigot", "bukkit"],
     "spigot": ["spigot", "bukkit"],
     "waterfall": ["waterfall", "bungeecord"],
+    "shader": ["iris", "optifine", "canvas", "vanilla"],  # shader packs: any shader loader
 }
 
 

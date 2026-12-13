@@ -13,6 +13,34 @@ PLUGIN_LOADERS = ("paper", "purpur", "folia", "spigot", "bukkit", "sponge", "vel
 LOADERS = MOD_LOADERS + PLUGIN_LOADERS
 
 
+# What else Fern manages besides mods / plugins (from Modrinth only). Data packs are
+# published as Modrinth "mod" projects with "datapack" files, so they are chosen with --type.
+KINDS = ("resourcepack", "shader", "datapack")
+KIND_DIRS = {"resourcepack": "resourcepacks", "shader": "shaderpacks"}  # datapack: Manifest.datapacks_dir
+KIND_FILE_LOADER = {"resourcepack": "minecraft", "shader": "shader", "datapack": "datapack"}  # see compatible_loaders
+CLIENT_ONLY_KINDS = ("resourcepack", "shader")
+KIND_SHORT = {"resourcepack": "rp", "shader": "shader", "datapack": "dp"}  # tags in lists
+
+
+def kind_label(kind: str | None, loader: str) -> str:
+    """The word for one kind of entry, as shown in lists."""
+    return {
+        "resourcepack": tr('リソースパック'),
+        "shader": tr('シェーダー'),
+        "datapack": tr('データパック'),
+    }.get(kind or "", "plugin" if is_plugin_loader(loader) else "mod")
+
+
+# Search orders: Modrinth's index names, mapped for the other sources.
+SORTS = ("relevance", "downloads", "updated", "newest")
+# Modrinth's mod categories (offered by Tab completion; other values are passed through).
+CATEGORIES = (
+    "adventure", "cursed", "decoration", "economy", "equipment", "food", "game-mechanics", "library", "magic",
+    "management", "minigame", "mobs", "optimization", "social", "storage", "technology", "transportation", "utility",
+    "worldgen",
+)
+
+
 def is_plugin_loader(loader: str) -> bool:
     return loader in PLUGIN_LOADERS
 
@@ -55,6 +83,7 @@ class Project:
     updated: str = ""
     client_side: str = ""
     server_side: str = ""
+    kind: str | None = None  # see KINDS; None = a mod or plugin
 
 
 @dataclass
@@ -83,6 +112,7 @@ class ModFile:
     game_versions: list[str] = field(default_factory=list)
     loaders: list[str] = field(default_factory=list)
     dependencies: list[Dependency] = field(default_factory=list)
+    changelog: str | None = None  # Markdown or plain text; None = not fetched (CurseForge)
     # filled in by the resolver so the UI can show something meaningful
     project: Project | None = None
 
