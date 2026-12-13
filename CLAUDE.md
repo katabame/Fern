@@ -6,7 +6,7 @@ Fern は Minecraft の Mod・プラグイン・サーバー本体を管理する
 
 ```sh
 uv sync                                    # 依存関係（dev グループ込み）
-uv run pytest -q                           # テスト（CI は 3.12 / 3.13 / 3.14）
+uv run pytest -q                           # テスト（CI は 3.12 / 3.13 / 3.14 / 3.15）
 uv run fern                                # TUI（-C DIR で環境フォルダを指定）
 uv run fern <command>                      # CLI（list / search / add / update / versions / switch / migrate / side / server / self-update / config …）
 uv run --group build pyinstaller --noconfirm --clean fern.spec   # 単体バイナリ → dist/fern
