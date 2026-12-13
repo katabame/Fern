@@ -240,7 +240,7 @@ async def _server(fern: Fern, args: argparse.Namespace) -> int:
 
 async def _self_update(args: argparse.Namespace) -> int:
     async with make_client() as client:
-        release = await selfupdate.check(client, force=True)
+        release = await selfupdate.check(client)
         if release is None:
             console.print(tr('[green]✓[/] Fern {version__} は最新です', version__=__version__))
             return 0

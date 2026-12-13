@@ -54,7 +54,7 @@ fern self-update --check    # only check
 fern config auto-update on  # update automatically when the TUI starts
 ```
 
-- The TUI checks for a new release at startup and mentions it in the activity panel (GitHub is asked at most once a day)
+- The TUI checks for a new release at startup and mentions it in the activity panel (GitHub is asked at every start)
 - The downloaded binary is verified against the SHA-256 recorded in the release before it replaces the old one. The new version takes effect on the next start
 - If the binary lives somewhere you can't write to (such as `/usr/local/bin`), run the update as a user who can, or update by hand
 - If you installed from source (`uv tool install .`), run `git pull` in the repository and then `uv tool install --reinstall .`

@@ -665,7 +665,7 @@ class FernApp(App):
                 else:
                     self.choose_version(name)
             case "self-update":
-                self.check_self_update(force=True)
+                self.check_self_update(manual=True)
             case "clear":
                 self.query_one("#log", RichLog).clear()
             case "help" | "h":
@@ -991,30 +991,30 @@ class FernApp(App):
         self.log_line(f"[green]✓[/] {key} = {new}{note} [dim]({path})[/]")
 
     @work(exclusive=True, group="self-update")
-    async def check_self_update(self, force: bool = False) -> None:
+    async def check_self_update(self, manual: bool = False) -> None:
         """At startup: say when a newer Fern is out (or install it, with auto-update on).
-        With ``force`` (/self-update): ask GitHub now and offer to install."""
+        With ``manual`` (/self-update): also report errors and "up to date", and offer to install."""
         if not self.fern:
             return
         try:
-            release = await selfupdate.check(self.fern.client, force=force)
+            release = await selfupdate.check(self.fern.client)
         except SourceError as e:
-            if force:
+            if manual:
                 self.log_line(f"[red]✗[/] {e}")
             return
         if release is None:
-            if force:
+            if manual:
                 self.log_line(tr('[green]✓[/] Fern {version__} は最新です', version__=__version__))
             return
         self.log_line(tr('[yellow]↑[/] Fern [b]{version}[/] が出ています (現在 {version__})  [dim]{page}[/]', version=release.version, version__=__version__, page=release.page))
         if not selfupdate.is_binary():
-            if force:
+            if manual:
                 self.log_line(f"[dim]{selfupdate.SOURCE_HINT}[/]")
             return
-        if not force and not self.fern.config.auto_update:
+        if not manual and not self.fern.config.auto_update:
             self.log_line(tr('[dim]/self-update で更新できます (fern config auto-update on で自動更新)[/]'))
             return
-        if force and not await self.push_screen_wait(
+        if manual and not await self.push_screen_wait(
             ConfirmScreen("↑ Fern", Text(f"Fern {__version__} → {release.version}\n{selfupdate.executable()}"), tr('更新しますか?'))
         ):
             return

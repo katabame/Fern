@@ -28,8 +28,7 @@ def handler(request: httpx.Request) -> httpx.Response:
 
 
 @pytest.fixture
-async def client(tmp_path, monkeypatch):
-    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+async def client(monkeypatch):
     monkeypatch.setattr(selfupdate, "asset_name", lambda: "fern-linux-x86_64")
     CALLS.clear()
     LATEST.update(tag="v9.0.0", digest="sha256:" + hashlib.sha256(NEW_BINARY).hexdigest())
@@ -51,12 +50,11 @@ def test_asset_for_platform():
     assert selfupdate.asset_name("Linux", "aarch64") is None
 
 
-async def test_check_asks_github_once_a_day(client):
+async def test_check_asks_github_every_time(client):
     rel = await selfupdate.check(client)
     assert (rel.version, rel.asset, rel.sha256) == ("9.0.0", "fern-linux-x86_64", hashlib.sha256(NEW_BINARY).hexdigest())
-    assert await selfupdate.check(client) == rel  # from the cache
-    assert CALLS.count("/repos/katabame/Fern/releases/latest") == 1
-    await selfupdate.check(client, force=True)
+    LATEST["tag"] = "v9.1.0"
+    assert (await selfupdate.check(client)).version == "9.1.0"
     assert CALLS.count("/repos/katabame/Fern/releases/latest") == 2
 
 
@@ -81,7 +79,7 @@ async def test_install_rejects_wrong_hash(client, tmp_path):
     exe = tmp_path / "fern"
     exe.write_bytes(b"old")
     LATEST["digest"] = "sha256:" + "0" * 64
-    rel = await selfupdate.check(client, force=True)
+    rel = await selfupdate.check(client)
     with pytest.raises(SourceError, match="ハッシュ"):
         await selfupdate.install(client, rel, exe)
     assert exe.read_bytes() == b"old"
@@ -90,13 +88,13 @@ async def test_install_rejects_wrong_hash(client, tmp_path):
 
 async def test_install_needs_a_binary_for_this_platform(client, tmp_path, monkeypatch):
     monkeypatch.setattr(selfupdate, "asset_name", lambda: None)
-    rel = await selfupdate.check(client, force=True)
+    rel = await selfupdate.check(client)
     with pytest.raises(SourceError, match="バイナリ"):
         await selfupdate.install(client, rel, tmp_path / "fern")
 
 
 async def test_install_needs_a_hash(client, tmp_path):
     LATEST["digest"] = ""
-    rel = await selfupdate.check(client, force=True)
+    rel = await selfupdate.check(client)
     with pytest.raises(SourceError, match="検証"):
         await selfupdate.install(client, rel, tmp_path / "fern")

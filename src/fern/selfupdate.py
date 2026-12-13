@@ -5,24 +5,20 @@ source (`uv tool install .`, `uv run fern`), it only says how to update.
 """
 
 import hashlib
-import json
 import os
 import platform
 import sys
-import time
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
 
 from fern import __version__
-from fern.config import cache_dir
 from fern.sources import SourceError
 from fern.i18n import tr
 
 REPO = "katabame/Fern"
 LATEST_API = f"https://api.github.com/repos/{REPO}/releases/latest"
-CHECK_INTERVAL = 24 * 60 * 60  # GitHub allows 60 unauthenticated API calls an hour
 SOURCE_HINT = tr('ソースから入れている場合は、リポジトリで `git pull` してから `uv tool install --reinstall .` を実行してください')
 
 
@@ -85,27 +81,13 @@ async def latest_release(client: httpx.AsyncClient) -> Release | None:
     return rel
 
 
-def _cache_file() -> Path:
-    return cache_dir() / "update-check.json"
+async def check(client: httpx.AsyncClient) -> Release | None:
+    """A newer Fern release, if any.
 
-
-async def check(client: httpx.AsyncClient, force: bool = False) -> Release | None:
-    """A newer Fern release, if any. Asks GitHub at most once a day unless ``force``."""
-    path = _cache_file()
-    if not force:
-        try:
-            cached = json.loads(path.read_text("utf-8"))
-            if time.time() - cached["checked"] < CHECK_INTERVAL:
-                rel = Release(**cached["release"]) if cached.get("release") else None
-                return rel if rel and is_newer(rel) else None
-        except OSError, ValueError, KeyError, TypeError:
-            pass
+    GitHub is asked every time. Unauthenticated calls are limited to 60 an hour per IP
+    address, which one call per TUI start stays well under.
+    """
     rel = await latest_release(client)
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"checked": time.time(), "release": asdict(rel) if rel else None}), "utf-8")
-    except OSError:
-        pass
     return rel if rel and is_newer(rel) else None
 
 
