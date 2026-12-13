@@ -19,7 +19,7 @@ uv run --group build pyinstaller --noconfirm --clean fern.spec   # 単体バイ�
 - `src/fern/models.py`: ローダーの一覧（`MOD_LOADERS` / `PLUGIN_LOADERS`）、`side`、ソースの略号（MR / CF / HG）を定義しています。
 - `src/fern/sources/`: Modrinth・CurseForge・Hangar のクライアントです。`compatible_loaders` はローダー間の互換関係（quilt→fabric、purpur→paper など）を表します。
 - `src/fern/server.py`: サーバー本体のリゾルバです（Paper / Folia / Velocity / Waterfall は Fill v3、Purpur、Fabric、Quilt、Forge、NeoForge、Sponge、BungeeCord）。最新版は `latest()`、ダウングレード用のビルド一覧は `builds()` が返し、選んだビルドのハッシュは `complete()` で補います。インストーラー型（Forge / NeoForge）は Java でインストーラーを実行します。Spigot と Bukkit は jar が配布されていないので管理対象外です。
-- `src/fern/selfupdate.py`: GitHub Releases から Fern 自体を更新します。置き換えるのは PyInstaller の単体バイナリ（`sys.frozen`）だけで、検証には SHA-256 を使います。
+- `src/fern/selfupdate.py`: GitHub Releases から Fern 自体を更新します。置き換えるのは PyInstaller の単体バイナリ（`sys.frozen`）だけで、検証には SHA-256 を使います。新しい版の確認（`check()`）はキャッシュせず、TUI の起動のたびに GitHub に問い合わせます。認証なしの GitHub API は IP アドレスごとに 1 時間 60 回までですが、起動 1 回につき 1 回なら収まります。起動時の確認が失敗しても何も表示しません。
 - `src/fern/cli.py`: argparse による CLI と、Rich による表示です。
 - `src/fern/tui/`: `app.py`（本体）、`screens.py`（ダイアログ・バージョン選択・ヘルプ）、`i18n.py`（Textual 自体の英語表示の日本語化）、`app.tcss` です。
 - `src/fern/i18n.py`: 表示言語の決定と `tr()`。英訳は `src/fern/locale/en.py` にあり、キーは日本語の原文です。
@@ -32,7 +32,7 @@ uv run --group build pyinstaller --noconfirm --clean fern.spec   # 単体バイ�
 - 言語は `fern.i18n` の import 時に決まります（`FERN_LANG` → config の `language` → OS ロケール）。テストは `tests/conftest.py` で日本語に固定しています。Textual 自体の英語表示を日本語にする処理（`tui/i18n.py`）は日本語のときだけ働きます。
 - Rich markup では、`[` の後に英小文字が続くとタグとして解釈されます。文字としての角括弧は `\\[` とエスケープします（例: `/server \\[install|update]`）。
 - Rich の Table で列が潰れないよう、幅を固定した列と `ratio` を組み合わせます。表のセルには改行を入れません。
-- 3.15 の記法を使っています（`lazy import`、括弧なしの `except A, B:`、内包表記での展開 `[*g for g in groups]`、`from __future__ import annotations` なしの型注釈）。CLI の起動を軽くするため、`cli.py` では一部のコマンドでしか使わないモジュールを関数内ではなく先頭の `lazy import` で読みます。
+- 3.15 の記法を使っています（`lazy import`、括弧なしの `except A, B:`（`as e` を付けるときは括弧が必要）、内包表記での展開 `[*g for g in groups]`、`from __future__ import annotations` なしの型注釈）。CLI の起動を軽くするため、`cli.py` では一部のコマンドでしか使わないモジュールを関数内ではなく先頭の `lazy import` で読みます。PyInstaller は `lazy import` のモジュールも検出してバイナリに含めます（v0.6.0 で確認）。
 - 外部 API の失敗は `SourceError` として送出し、CLI と TUI の側で表示します。
 - ダウンロードしたものは必ずハッシュで検証します（`_download(url, dest, sha1=…, sha256=…, md5=…)`）。ファイルを置き換える処理は、事前に `.fern/backups/` へ退避し、失敗したら元に戻します。
 - TUI で時間のかかる処理は `@work` の worker で実行し、確認ダイアログには `push_screen_wait(ConfirmScreen(...))` を使います。
@@ -54,7 +54,7 @@ uv run --group build pyinstaller --noconfirm --clean fern.spec   # 単体バイ�
 2. `pyproject.toml` と `src/fern/__init__.py` の `__version__` を上げ、`uv lock` を実行して「Bump version to X.Y.Z」としてコミットします。機能追加はマイナー、修正だけならパッチを上げます。
 3. `main` を push してから、`vX.Y.Z` の注釈付きタグを push します。
 4. `.github/workflows/build.yml` が Linux・macOS・Windows のバイナリをビルドし、GitHub Release を作成します（ノートは `--generate-notes` の自動生成）。
-5. リリースができたら `gh release edit vX.Y.Z --notes-file <file>` でノートを差し替えます。README と同じく**日英併記**にし、利用者の操作や表示が変わる点を冒頭に書きます（例: v0.5.0 では、既定の表示言語が OS のロケールに従うようになり、日本語以外のロケールでは英語表示になった）。続けて新機能・修正・更新方法（`fern self-update`）と Full Changelog のリンクを載せます。
+5. リリースができたら `gh release edit vX.Y.Z --notes-file <file>` でノートを差し替えます。README と同じく**日英併記**にし、利用者の操作や表示が変わる点を冒頭に書きます（例: v0.5.0 では、既定の表示言語が OS のロケールに従うようになり、日本語以外のロケールでは英語表示になった。v0.6.0 では、ソースから使うのに Python 3.15 以上が必要になった）。続けて新機能・修正・更新方法（`fern self-update`）と Full Changelog のリンクを載せます。
 6. `gh release download vX.Y.Z -p fern-linux-x86_64` で取得したバイナリの `--version` を確かめます。前の版のバイナリから `fern self-update -y` で更新できることも確かめます（`XDG_CONFIG_HOME` / `XDG_CACHE_HOME` は一時フォルダに向けます）。
 
 - macOS のジョブは、GitHub 側でランナーが割り当てられないまま 15 分ほどで取り消されることがあります（ログは空で、コードの問題ではありません）。その場合は `gh run rerun <run-id> --failed` で失敗したジョブだけを再実行すれば、続けてリリースが作られます。
