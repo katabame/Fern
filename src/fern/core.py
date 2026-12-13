@@ -21,7 +21,7 @@ from fern.hashing import curseforge_fingerprint, sha1_file, sha256_file
 from fern import server as server_sw
 from fern.manifest import MANIFEST_NAME, InstalledMod, Manifest, ServerInstall
 from fern.models import (
-    CURSEFORGE, HANGAR, MODRINTH, SIDE_LABEL, SIDES, ModFile, Project, content_label, default_dir, is_plugin_loader,
+    CURSEFORGE, HANGAR, MODRINTH, SIDE_LABEL, SIDES, Dependency, ModFile, Project, content_label, default_dir, is_plugin_loader,
     side_conflict,
 )
 from fern.sources import SourceError, compatible_loaders, hangar, make_client
@@ -159,6 +159,7 @@ class Fern:
         self.cf = CurseForge(self.client, self.config.curseforge_api_key)
         self.hg = Hangar(self.client)
         self._projects: dict[tuple[str, str], Project] = {}
+        self._project_lookups: dict[tuple[str, str], asyncio.Future[Project | None]] = {}
         self._sem = asyncio.Semaphore(8)
 
     async def close(self) -> None:
@@ -257,13 +258,18 @@ class Fern:
 
     async def project(self, source: str, project_id: str) -> Project | None:
         key = (source, project_id)
-        if key not in self._projects:
-            p = await self.src(source).get_project(project_id)
-            if p is None:
-                return None
-            self._projects[key] = p
-            self._projects[(source, p.id)] = p
-        return self._projects[key]
+        if key in self._projects:
+            return self._projects[key]
+        # Lookups run in parallel (several mods often share a dependency): share one request.
+        if (lookup := self._project_lookups.get(key)) is None:
+            lookup = self._project_lookups[key] = asyncio.ensure_future(self.src(source).get_project(project_id))
+            lookup.add_done_callback(lambda _: self._project_lookups.pop(key, None))
+        p = await asyncio.shield(lookup)
+        if p is None:
+            return None
+        self._projects[key] = p
+        self._projects[(source, p.id)] = p
+        return p
 
     async def resolve(self, ref: str) -> tuple[Project, bool]:
         """Turn a user reference into a project. Returns (project, explicit_source)."""
@@ -354,34 +360,36 @@ class Fern:
     # ------------------------------------------------------------------ install
 
     async def plan_install(self, refs: list[str | Project]) -> Plan:
-        plan = Plan()
-        for ref in refs:
+        async def prepare(ref: str | Project) -> Change | str:
+            """The install for one reference, or why it can't be installed."""
             try:
                 if isinstance(ref, Project):
                     project, explicit = ref, False
                 else:
                     project, explicit = await self.resolve(ref)
             except (FernError, SourceError) as e:
-                plan.problems.append(str(e))
-                continue
+                return str(e)
             if self._installed_match(project):
-                plan.problems.append(tr('{name} は既にインストールされています', name=project.name))
-                continue
+                return tr('{name} は既にインストールされています', name=project.name)
             if why := side_conflict(project, self.side):
-                plan.problems.append(tr('{name} は{why}のため、{SIDE_LABEL}環境には入れません', name=project.name, why=why, SIDE_LABEL=SIDE_LABEL[self.side]))
-                continue
-            if any(c.project.id == project.id for c in plan.changes):
-                continue
+                return tr('{name} は{why}のため、{SIDE_LABEL}環境には入れません', name=project.name, why=why, SIDE_LABEL=SIDE_LABEL[self.side])
             file = await self.pick_file(project)
             if file is None and project.source == MODRINTH and not explicit:
                 if alt := await self._fallback_alternative(project):
                     if alt_file := await self.pick_file(alt):
                         project, file = alt, alt_file
             if file is None:
-                plan.problems.append(tr('{name}: {mc} / {loader} 対応のファイルがありません', name=project.name, mc=self.mc, loader=self.loader))
-                continue
+                return tr('{name}: {mc} / {loader} 対応のファイルがありません', name=project.name, mc=self.mc, loader=self.loader)
             file.project = project
-            plan.changes.append(Change("install", file, project))
+            return Change("install", file, project)
+
+        # Look the references up in parallel, then build the plan in the order they were given.
+        plan = Plan()
+        for result in await asyncio.gather(*(prepare(r) for r in refs)):
+            if isinstance(result, str):
+                plan.problems.append(result)
+            elif not any(c.project.id == result.project.id for c in plan.changes):
+                plan.changes.append(result)
         await self._expand_dependencies(plan)
         return plan
 
@@ -392,49 +400,80 @@ class Fern:
         return next((m for m in self.manifest.mods if _norm(m.slug) == slug), None)
 
     async def _expand_dependencies(self, plan: Plan, minecraft: str | None = None, loader: str | None = None) -> None:
+        """Add the required dependencies of the planned changes, one level at a time.
+
+        Each level's lookups run in parallel; deciding what to add stays in order, so the
+        plan doesn't depend on which request finishes first.
+        """
         mc, ld = minecraft or self.mc, loader or self.loader
-        queue = list(plan.changes)
-        while queue:
-            change = queue.pop(0)
-            for dep in change.file.dependencies:
-                if not dep.required:
+
+        def fits(f: ModFile | None) -> bool:
+            return f is not None and mc in f.game_versions and bool(set(compatible_loaders(ld)) & set(f.loaders))
+
+        async def lookup(change: Change, dep: Dependency) -> tuple[Project, ModFile | None] | str | None:
+            try:
+                dep_file: ModFile | None = None
+                project_id = dep.project_id
+                if not project_id and dep.version_id and dep.source == MODRINTH:
+                    dep_file = await self.mr.get_file(dep.version_id)
+                    if not dep_file:
+                        return None
+                    project_id = dep_file.project_id
+                project = await self.project(dep.source, project_id)
+            except SourceError as e:
+                return str(e)
+            if project is None:
+                return tr('{name} の依存 {project_id} が見つかりません', name=change.project.name, project_id=project_id)
+            return project, dep_file
+
+        async def pick(project: Project, dep_file: ModFile | None) -> ModFile | str | None:
+            try:
+                return dep_file if fits(dep_file) else await self.pick_file(project, mc, ld)
+            except SourceError as e:
+                return str(e)
+
+        level = list(plan.changes)
+        while level:
+            needs = [(change, dep) for change in level for dep in change.file.dependencies if dep.required]
+            found = await asyncio.gather(*(lookup(change, dep) for change, dep in needs))
+            # new dependencies of this level, by normalized slug: project, given file, who needs it
+            wanted: dict[str, tuple[Project, ModFile | None, list[Change]]] = {}
+            for (change, _), result in zip(needs, found, strict=True):
+                if result is None:
                     continue
-                try:
-                    dep_file: ModFile | None = None
-                    project_id = dep.project_id
-                    if not project_id and dep.version_id and dep.source == MODRINTH:
-                        dep_file = await self.mr.get_file(dep.version_id)
-                        if not dep_file:
-                            continue
-                        project_id = dep_file.project_id
-                    project = await self.project(dep.source, project_id)
-                    if project is None:
-                        plan.problems.append(tr('{name} の依存 {project_id} が見つかりません', name=change.project.name, project_id=project_id))
-                        continue
-                    if inst := self._installed_match(project):
-                        change.depends_on.append(inst.project_id)
-                        continue
-                    if why := side_conflict(project, self.side):
-                        plan.problems.append(tr('{name} の依存 {name2} は{why}のため入れません', name=change.project.name, name2=project.name, why=why))
-                        continue
-                    planned = next((c for c in plan.changes if _norm(c.project.slug) == _norm(project.slug)), None)
-                    if planned:
-                        change.depends_on.append(planned.project.id)
-                        continue
-                    if dep_file is None or mc not in dep_file.game_versions or not set(compatible_loaders(ld)) & set(dep_file.loaders):
-                        dep_file = await self.pick_file(project, mc, ld)
-                    if dep_file is None:
-                        plan.problems.append(
-                            tr('{name} の依存 {name2} に {mc} / {ld} 対応ファイルがありません', name=change.project.name, name2=project.name, mc=mc, ld=ld)
-                        )
-                        continue
-                    dep_file.project = project
-                    new = Change("install", dep_file, project, dependency=True, reason=tr('{name} の依存', name=change.project.name))
-                    plan.changes.append(new)
-                    change.depends_on.append(project.id)
-                    queue.append(new)
-                except SourceError as e:
-                    plan.problems.append(str(e))
+                if isinstance(result, str):
+                    plan.problems.append(result)
+                    continue
+                project, dep_file = result
+                if inst := self._installed_match(project):
+                    change.depends_on.append(inst.project_id)
+                elif why := side_conflict(project, self.side):
+                    plan.problems.append(tr('{name} の依存 {name2} は{why}のため入れません', name=change.project.name, name2=project.name, why=why))
+                elif planned := next((c for c in plan.changes if _norm(c.project.slug) == _norm(project.slug)), None):
+                    change.depends_on.append(planned.project.id)
+                elif (slug := _norm(project.slug)) in wanted:
+                    wanted[slug][2].append(change)
+                else:
+                    wanted[slug] = (project, dep_file, [change])
+
+            files = await asyncio.gather(*(pick(project, dep_file) for project, dep_file, _ in wanted.values()))
+            level = []
+            for (project, _, users), dep_file in zip(wanted.values(), files, strict=True):
+                if isinstance(dep_file, str):
+                    plan.problems.append(dep_file)
+                    continue
+                if dep_file is None:
+                    plan.problems += [
+                        tr('{name} の依存 {name2} に {mc} / {ld} 対応ファイルがありません', name=u.project.name, name2=project.name, mc=mc, ld=ld)
+                        for u in users
+                    ]
+                    continue
+                dep_file.project = project
+                new = Change("install", dep_file, project, dependency=True, reason=tr('{name} の依存', name=users[0].project.name))
+                plan.changes.append(new)
+                for u in users:
+                    u.depends_on.append(project.id)
+                level.append(new)
 
     # ------------------------------------------------------------------ updates
 
@@ -1011,8 +1050,12 @@ class Fern:
             except SourceError as e:
                 say(str(e))
 
-        for p, f in matched.items():
-            project = await self.project(f.source, f.project_id)
+        async def project_of(f: ModFile) -> Project | None:
+            async with self._sem:
+                return await self.project(f.source, f.project_id)
+
+        projects = await asyncio.gather(*(project_of(f) for f in matched.values()))
+        for (p, f), project in zip(matched.items(), projects, strict=True):
             if not project or self.manifest.by_project(f.project_id):
                 res.unknown.append(p.name)
                 continue

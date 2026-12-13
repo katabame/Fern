@@ -41,6 +41,10 @@ MR_PROJECTS = {
     "alpha": {"id": "AAAA", "slug": "alpha", "title": "Alpha", "project_type": "mod"},
     "AAAA": {"id": "AAAA", "slug": "alpha", "title": "Alpha", "project_type": "mod"},
     "libdep": {"id": "DDDD", "slug": "libdep", "title": "Lib Dep", "project_type": "mod"},
+    "beta": {"id": "BBBB", "slug": "beta", "title": "Beta", "project_type": "mod"},
+    "BBBB": {"id": "BBBB", "slug": "beta", "title": "Beta", "project_type": "mod"},
+    "gamma": {"id": "GGGG", "slug": "gamma", "title": "Gamma", "project_type": "mod"},
+    "GGGG": {"id": "GGGG", "slug": "gamma", "title": "Gamma", "project_type": "mod"},
     "DDDD": {"id": "DDDD", "slug": "libdep", "title": "Lib Dep", "project_type": "mod"},
     "oldonly": {"id": "OOOO", "slug": "oldonly", "title": "Old Only", "project_type": "mod"},
     # Modrinth v2 reports plugins as project_type "mod"
@@ -62,6 +66,8 @@ MR_VERSIONS = {
     "DDDD": [mr_version("DDDD", "d1", "1.0", JAR_DEP),
              mr_version("DDDD", "d0", "0.9", JAR_DEP_OLD, date="2025-06-01", mc="1.20.1")],
     "OOOO": [],
+    "BBBB": [mr_version("BBBB", "b1", "1.0", b"beta-jar", deps=["DDDD"])],
+    "GGGG": [mr_version("GGGG", "g1", "1.0", b"gamma-jar", deps=["BBBB"])],
     "SSSS": [mr_version("SSSS", "s1", "1.0", JAR_CLIENT)],
     "NNNN": [mr_version("NNNN", "n1", "1.0", JAR_A, deps=["SSSS"])],
     "PPPP": [mr_version("PPPP", "p2", "2.0-folia", b"folia-only", date="2026-03-01", loaders=("folia",)),
@@ -201,6 +207,25 @@ async def test_install_resolves_dependencies_and_prefers_release(fern):
     assert sorted(p.name for p in fern.manifest.mods_path.iterdir()) == ["AAAA-1.0.jar", "DDDD-1.0.jar"]
     alpha = fern.manifest.find("alpha")
     assert alpha.depends_on == ["DDDD"]
+
+
+@pytest.mark.parametrize("refs", [["alpha", "beta"], ["beta", "alpha"]])
+async def test_install_shares_a_dependency_and_keeps_the_given_order(fern, refs):
+    REQUESTS.clear()
+    plan = await fern.plan_install(refs)
+    assert [(c.project.slug, c.dependency) for c in plan.changes] == [(r, False) for r in refs] + [("libdep", True)]
+    assert all(c.depends_on == ["DDDD"] for c in plan.changes[:2]) and not plan.problems
+    # both mods need libdep at once: it is looked up a single time
+    assert sum(r.url.path == "/v2/project/DDDD" for r in REQUESTS) == 1
+
+
+async def test_install_follows_dependencies_of_dependencies(fern):
+    plan = await fern.plan_install(["gamma"])
+    assert [(c.project.slug, c.dependency, c.depends_on) for c in plan.changes] == [
+        ("gamma", False, ["BBBB"]),
+        ("beta", True, ["DDDD"]),
+        ("libdep", True, []),
+    ]
 
 
 async def test_falls_back_to_curseforge_when_modrinth_has_no_file(fern):
