@@ -1,7 +1,5 @@
 """Mod sources. Modrinth is always consulted first; CurseForge is the fallback."""
 
-from __future__ import annotations
-
 import httpx
 
 from fern import __version__

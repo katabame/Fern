@@ -1,7 +1,5 @@
 """The per-environment manifest file, fern.toml."""
 
-from __future__ import annotations
-
 import tomllib
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
@@ -35,7 +33,7 @@ class InstalledMod:
     depends_on: list[str] = field(default_factory=list)  # project ids
 
     @classmethod
-    def from_dict(cls, data: dict) -> "InstalledMod":
+    def from_dict(cls, data: dict) -> InstalledMod:
         names = {f.name for f in fields(cls)}
         return cls(**{k: v for k, v in data.items() if k in names})
 
@@ -63,7 +61,7 @@ class ServerInstall:
     files: list[str] = field(default_factory=list)  # top-level files Fern placed in the root
 
     @classmethod
-    def from_dict(cls, data: dict) -> "ServerInstall":
+    def from_dict(cls, data: dict) -> ServerInstall:
         names = {f.name for f in fields(cls)}
         return cls(**{k: v for k, v in data.items() if k in names})
 
@@ -91,7 +89,7 @@ class Manifest:
         return self.root / self.mods_dir
 
     @classmethod
-    def load(cls, path: Path) -> "Manifest":
+    def load(cls, path: Path) -> Manifest:
         try:
             data = tomllib.loads(path.read_text("utf-8"))
         except FileNotFoundError:

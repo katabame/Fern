@@ -1,7 +1,5 @@
 """Hangar (hangar.papermc.io) API v1 client: plugins for Paper, Velocity and Waterfall."""
 
-from __future__ import annotations
-
 from typing import Any
 from urllib.parse import quote
 

@@ -1,7 +1,5 @@
 """Modrinth API v2 client."""
 
-from __future__ import annotations
-
 import json
 from typing import Any
 

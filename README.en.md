@@ -24,6 +24,8 @@ Fern's interface is available in English and Japanese ([more](#language)).
 uv tool install .        # or: uv run fern
 ```
 
+Running from source needs Python 3.15 or later. uv fetches it for you if it isn't installed.
+
 ### Standalone binaries
 
 Standalone binaries that don't need Python (Linux / macOS / Windows) are on the [Releases](https://github.com/katabame/Fern/releases) page. Rename the downloaded file to `fern` (`fern.exe` on Windows) and put it in a folder on your PATH.

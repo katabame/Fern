@@ -1,7 +1,5 @@
 """Reading and changing the user settings by name: shared by `fern config` and the TUI's /config."""
 
-from __future__ import annotations
-
 import os
 
 from fern import i18n

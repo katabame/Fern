@@ -1,7 +1,5 @@
 """File hashing: SHA-1 for Modrinth/CurseForge, SHA-256 for Hangar, MurmurHash2 for CurseForge fingerprints."""
 
-from __future__ import annotations
-
 import hashlib
 import struct
 from pathlib import Path

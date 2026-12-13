@@ -22,6 +22,8 @@
 uv tool install .        # または: uv run fern
 ```
 
+ソースから使うには Python 3.15 以上が必要です。手元になければ uv が自動で用意します。
+
 ### 単体バイナリ
 
 Python 不要の単体バイナリ（Linux / macOS / Windows）は [Releases](https://github.com/katabame/Fern/releases) から入手できます。ダウンロードしたファイルを `fern`（Windows では `fern.exe`）に名前を変えて、PATH の通ったフォルダに置いてください。

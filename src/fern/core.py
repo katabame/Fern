@@ -4,8 +4,6 @@ Source priority: Modrinth is always tried first. CurseForge is only used when Mo
 no matching project or no file compatible with the environment, or when explicitly requested.
 """
 
-from __future__ import annotations
-
 import asyncio
 import dataclasses
 import hashlib
@@ -166,7 +164,7 @@ class Fern:
     async def close(self) -> None:
         await self.client.aclose()
 
-    async def __aenter__(self) -> "Fern":
+    async def __aenter__(self) -> Fern:
         return self
 
     async def __aexit__(self, *exc) -> None:

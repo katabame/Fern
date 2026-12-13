@@ -1,7 +1,5 @@
 """User-wide configuration (~/.config/fern/config.toml)."""
 
-from __future__ import annotations
-
 import os
 import tomllib
 from dataclasses import dataclass
@@ -28,7 +26,7 @@ class Config:
     language: str | None = None  # "ja" / "en"; None = follow the OS locale
 
     @classmethod
-    def load(cls) -> "Config":
+    def load(cls) -> Config:
         cfg = cls()
         path = config_path()
         if path.exists():

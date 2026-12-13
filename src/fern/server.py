@@ -8,8 +8,6 @@ Spigot and Bukkit are not published as jars at all (they have to be built with B
 so they aren't managed.
 """
 
-from __future__ import annotations
-
 import asyncio
 import os
 import re
@@ -152,7 +150,7 @@ async def _fill(client, project: str, minecraft: str, prerelease: bool) -> Serve
 async def _fill_proxy(client, project: str, prerelease: bool) -> ServerInstall | None:
     """Proxies are versioned on their own (Velocity 3.4, …), not by Minecraft version."""
     data = await _json(client, f"{FILL}/projects/{project}") or {}
-    versions = [v for group in (data.get("versions") or {}).values() for v in group]  # newest first
+    versions = [*group for group in (data.get("versions") or {}).values()]  # newest first
     if not prerelease:
         versions = [v for v in versions if "SNAPSHOT" not in v.upper()] or versions
     for version in versions[:5]:
@@ -368,7 +366,7 @@ def _fill_entry(software: str, version: str, b: dict) -> ServerInstall | None:
 async def _fill_builds(client, software: str, minecraft: str) -> list[ServerInstall]:
     if software in ("velocity", "waterfall"):
         data = await _json(client, f"{FILL}/projects/{software}") or {}
-        versions = [v for group in (data.get("versions") or {}).values() for v in group][:5]
+        versions = [*group for group in (data.get("versions") or {}).values()][:5]
     else:
         versions = [minecraft]
     out: list[ServerInstall] = []

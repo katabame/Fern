@@ -1,8 +1,6 @@
 """Japanese localization of Textual's built-in UI: the command palette (Ctrl+P)
 and the key descriptions shown in the help panel."""
 
-from __future__ import annotations
-
 from dataclasses import replace
 
 from rich.align import Align

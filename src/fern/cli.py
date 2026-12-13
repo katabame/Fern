@@ -1,25 +1,29 @@
 """Command line entry point. With no subcommand, launches the TUI."""
 
-from __future__ import annotations
-
 import argparse
-import asyncio
 import sys
 from pathlib import Path
 
 from rich.console import Console
-from rich.prompt import Confirm, IntPrompt
-from rich.table import Table
 
 from fern import __version__
 from fern.config import Config
-from fern.core import UNAVAILABLE_ACTIONS, Fern, FernError, MigrationPlan, Plan, init_environment
+
+# Loaded on first use, so `fern --help` or `fern config` doesn't pay for httpx,
+# asyncio or the TUI.
+lazy import asyncio
+lazy from rich.prompt import Confirm, IntPrompt
+lazy from rich.table import Table
+lazy from fern import selfupdate, settings
+lazy from fern.core import UNAVAILABLE_ACTIONS, Fern, FernError, MigrationPlan, Plan, init_environment
+lazy from fern.sources import SourceError, make_client
+lazy from fern.sources.modrinth import Modrinth
+lazy from fern.tui.app import run_tui
 from fern.manifest import MANIFEST_NAME, Manifest, ManifestError, find_manifest
 from fern.models import (
     CURSEFORGE, HANGAR, LOADERS, MOD_LOADERS, MODRINTH, PLUGIN_LOADERS, SIDE_FOR, SIDE_LABEL, SIDES, SOURCE_SHORT, content_label,
     human_count, human_size,
 )
-from fern.sources import SourceError
 from fern.i18n import tr
 
 console = Console()
@@ -84,7 +88,7 @@ def _print_migration(mp: MigrationPlan, current: Manifest, unavailable: str) -> 
     label = content_label(current.loader)
     _print_plan(mp.plan, label)
     if mp.unchanged:
-        console.print(tr('[dim]= そのまま使える{label}: {items}[/]', label=label, items=', '.join((m.name for m in mp.unchanged))))
+        console.print(tr('[dim]= そのまま使える{label}: {items}[/]', label=label, items=', '.join(m.name for m in mp.unchanged)))
     if current.server and mp.server:
         console.print(tr('[yellow]↑[/] サーバー本体: [dim]{software} {version}[/] → {software2} {version2}', software=current.server.software, version=current.server.version, software2=mp.server.software, version2=mp.server.version))
     if mp.unavailable:
@@ -235,9 +239,6 @@ async def _server(fern: Fern, args: argparse.Namespace) -> int:
 
 
 async def _self_update(args: argparse.Namespace) -> int:
-    from fern import selfupdate
-    from fern.sources import make_client
-
     async with make_client() as client:
         release = await selfupdate.check(client, force=True)
         if release is None:
@@ -263,9 +264,6 @@ async def run(args: argparse.Namespace) -> int:
     if cmd == "init":
         mc, loader = args.minecraft, args.loader
         if not mc:
-            from fern.sources import make_client
-            from fern.sources.modrinth import Modrinth
-
             async with make_client() as client:
                 mc = (await Modrinth(client).game_versions())[0]
             console.print(tr('[dim]Minecraft バージョン未指定のため最新の {mc} を使用します[/]', mc=mc))
@@ -279,8 +277,6 @@ async def run(args: argparse.Namespace) -> int:
         return await _self_update(args)
 
     if cmd == "config":
-        from fern import settings
-
         cfg = Config.load()
         if args.key:
             try:
@@ -369,7 +365,7 @@ async def run(args: argparse.Namespace) -> int:
         if cmd == "remove":
             for k in args.mods:
                 if (mod := manifest.find(k)) and (deps := fern.dependents(mod)):
-                    console.print(tr('[yellow]![/] {name} は {items} に必要とされています', name=mod.name, items=', '.join((d.name for d in deps))))
+                    console.print(tr('[yellow]![/] {name} は {items} に必要とされています', name=mod.name, items=', '.join(d.name for d in deps)))
             res = fern.remove(args.mods)
             for m in res.removed:
                 console.print(f"[red]-[/] {m.name}")
@@ -520,12 +516,8 @@ def main(argv: list[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
     args.command = ALIASES.get(args.command, args.command)
     if getattr(sys, "frozen", False):
-        from fern.selfupdate import cleanup
-
-        cleanup()
+        selfupdate.cleanup()
     if args.command in (None, "tui"):
-        from fern.tui.app import run_tui
-
         run_tui(Path(args.dir).resolve())
         return
     try:

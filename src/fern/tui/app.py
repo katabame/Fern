@@ -1,12 +1,11 @@
 """The Fern TUI: btop-style panels with a Claude Code-style prompt at the bottom."""
 
-from __future__ import annotations
-
 import asyncio
 import time
 from pathlib import Path
 
 from rich.cells import cell_len
+from rich.console import Group
 from rich.text import Text
 from textual import on, work
 from textual.app import App, ComposeResult, SystemCommand
@@ -25,7 +24,7 @@ from fern import selfupdate, settings
 from fern import server as server_sw
 from fern.manifest import InstalledMod, Manifest, ManifestError, ServerInstall, find_manifest
 from fern.models import (
-    CURSEFORGE, HANGAR, MODRINTH, SIDE_FOR, SIDE_LABEL, SOURCE_SHORT, Project, human_count, human_size, is_plugin_loader,
+    CURSEFORGE, HANGAR, LOADERS, MODRINTH, SIDE_FOR, SIDE_LABEL, SOURCE_SHORT, Project, human_count, human_size, is_plugin_loader,
 )
 from fern.sources import SourceError, make_client
 from fern.sources.modrinth import Modrinth
@@ -827,7 +826,7 @@ class FernApp(App):
             return
         body = Text.assemble(("- ", "bold red"), (mod.name, "bold"), f"  {mod.version}\n", (mod.filename, "dim"))
         if users := self.fern.dependents(mod):
-            body.append(tr('\n\n! {items} がこの Mod を必要としています', items=', '.join((u.name for u in users))), "yellow")
+            body.append(tr('\n\n! {items} がこの Mod を必要としています', items=', '.join(u.name for u in users)), "yellow")
         if not await self.push_screen_wait(ConfirmScreen("- remove", body, tr('削除しますか?'))):
             return
         async with self.op_lock:
@@ -849,8 +848,6 @@ class FernApp(App):
     async def do_migrate(self, minecraft: str, loader: str | None) -> None:
         if not self.fern:
             return
-        from fern.models import LOADERS
-
         if loader and loader not in LOADERS:
             self.log_line(tr('[yellow]![/] 不明なローダー: {loader}  [dim]({items})[/]', loader=loader, items=' / '.join(LOADERS)))
             return
@@ -902,14 +899,12 @@ class FernApp(App):
         self.refresh_installed()
 
     def _migration_renderable(self, mp: MigrationPlan):
-        from rich.console import Group
-
         parts = [plan_renderable(mp.plan)] if (mp.plan.changes or mp.plan.problems) else []
         if mp.server and (current := self.fern.manifest.server if self.fern else None):
             parts.append(Text.assemble((tr('\n↑ サーバー本体: '), "bold yellow"), (f"{current.software} {current.version}", "dim"),
                                        " → ", (f"{mp.server.software} {mp.server.version}", "bold")))
         if mp.unchanged:
-            parts.append(Text(tr('\n= そのまま使える: {items}', items=', '.join((m.name for m in mp.unchanged))), "dim"))
+            parts.append(Text(tr('\n= そのまま使える: {items}', items=', '.join(m.name for m in mp.unchanged)), "dim"))
         if mp.unavailable:
             parts.append(Text(tr('\n✗ {minecraft} / {loader} 用のファイルがない Mod:', minecraft=mp.minecraft, loader=mp.loader), "bold red"))
             parts += [Text.assemble(("  - ", "red"), m.name, (f"  {m.version}", "dim")) for m in mp.unavailable]
@@ -1101,7 +1096,7 @@ class FernApp(App):
         if action == "switch":
             try:
                 self.server_newer = await self.fern.server_update()
-            except (SourceError, FernError):
+            except SourceError, FernError:
                 pass
         self.refresh_installed(keep=SERVER_KEY)
 

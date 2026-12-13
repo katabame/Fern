@@ -1,12 +1,12 @@
 # CLAUDE.md
 
-Fern は Minecraft の Mod・プラグイン・サーバー本体を管理するツールです。TUI（Textual）と CLI があり、Python 3.12 以上で書かれ、uv で管理しています。公開リポジトリは `katabame/Fern` です。
+Fern は Minecraft の Mod・プラグイン・サーバー本体を管理するツールです。TUI（Textual）と CLI があり、Python 3.15 以上で書かれ、uv で管理しています。公開リポジトリは `katabame/Fern` です。
 
 ## コマンド
 
 ```sh
 uv sync                                    # 依存関係（dev グループ込み）
-uv run pytest -q                           # テスト（CI は 3.12 / 3.13 / 3.14 / 3.15）
+uv run pytest -q                           # テスト（CI は 3.15）
 uv run fern                                # TUI（-C DIR で環境フォルダを指定）
 uv run fern <command>                      # CLI（list / search / add / update / versions / switch / migrate / side / server / self-update / config …）
 uv run --group build pyinstaller --noconfirm --clean fern.spec   # 単体バイナリ → dist/fern
@@ -32,6 +32,7 @@ uv run --group build pyinstaller --noconfirm --clean fern.spec   # 単体バイ�
 - 言語は `fern.i18n` の import 時に決まります（`FERN_LANG` → config の `language` → OS ロケール）。テストは `tests/conftest.py` で日本語に固定しています。Textual 自体の英語表示を日本語にする処理（`tui/i18n.py`）は日本語のときだけ働きます。
 - Rich markup では、`[` の後に英小文字が続くとタグとして解釈されます。文字としての角括弧は `\\[` とエスケープします（例: `/server \\[install|update]`）。
 - Rich の Table で列が潰れないよう、幅を固定した列と `ratio` を組み合わせます。表のセルには改行を入れません。
+- 3.15 の記法を使っています（`lazy import`、括弧なしの `except A, B:`、内包表記での展開 `[*g for g in groups]`、`from __future__ import annotations` なしの型注釈）。CLI の起動を軽くするため、`cli.py` では一部のコマンドでしか使わないモジュールを関数内ではなく先頭の `lazy import` で読みます。
 - 外部 API の失敗は `SourceError` として送出し、CLI と TUI の側で表示します。
 - ダウンロードしたものは必ずハッシュで検証します（`_download(url, dest, sha1=…, sha256=…, md5=…)`）。ファイルを置き換える処理は、事前に `.fern/backups/` へ退避し、失敗したら元に戻します。
 - TUI で時間のかかる処理は `@work` の worker で実行し、確認ダイアログには `push_screen_wait(ConfirmScreen(...))` を使います。

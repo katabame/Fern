@@ -1,7 +1,5 @@
 """Modal screens: confirmation, environment setup, help."""
 
-from __future__ import annotations
-
 from pathlib import Path
 
 from rich.console import Group, RenderableType
@@ -45,9 +43,7 @@ def plan_renderable(plan: Plan) -> RenderableType:
         if not c.file.url:
             ver = Text(tr('手動ダウンロードが必要'), "red")
         t.add_row(mark, name, ver, SOURCE_SHORT[c.file.source], human_size(c.file.size))
-    parts: list[RenderableType] = [t]
-    for p in plan.problems:
-        parts.append(Text.assemble(("! ", "yellow"), p))
+    parts: list[RenderableType] = [t, *(Text.assemble(("! ", "yellow"), p) for p in plan.problems)]
     return Group(*parts)
 
 

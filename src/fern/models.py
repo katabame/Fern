@@ -1,7 +1,5 @@
 """Source-independent data types."""
 
-from __future__ import annotations
-
 from dataclasses import dataclass, field
 from fern.i18n import tr
 
@@ -30,7 +28,7 @@ SIDE_LABEL = {"client": tr('クライアント'), "server": tr('サーバー')}
 SIDE_FOR = {"client": tr('クライアント用'), "server": tr('サーバー用'), None: tr('指定なし (クライアント / サーバー両用)')}
 
 
-def side_conflict(project: "Project", side: str | None) -> str | None:
+def side_conflict(project: Project, side: str | None) -> str | None:
     """Why the project can't be used on ``side`` (None when it can, or when unknown)."""
     if side == "server" and project.server_side == "unsupported":
         return tr('クライアント専用')

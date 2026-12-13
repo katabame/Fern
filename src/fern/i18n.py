@@ -9,12 +9,14 @@ when this module is imported (module-level labels are built at import time):
   3. the OS locale (LC_ALL / LC_MESSAGES / LANG): Japanese if it starts with "ja", else English
 """
 
-from __future__ import annotations
-
 import os
 import tomllib
 
 from fern.config import config_path
+
+lazy import ctypes
+lazy import locale
+lazy from fern.locale.en import EN
 
 LANGUAGES = ("ja", "en")
 LANGUAGE_NAMES = {"ja": "日本語", "en": "English"}
@@ -33,9 +35,6 @@ def system_language() -> str:
             return "ja" if value.lower().startswith("ja") else "en"
     if os.name == "nt":
         try:
-            import ctypes
-            import locale
-
             name = locale.windows_locale.get(ctypes.windll.kernel32.GetUserDefaultUILanguage(), "")  # type: ignore[attr-defined]
             return "ja" if name.startswith("ja") else "en"
         except Exception:  # noqa: BLE001
@@ -47,7 +46,7 @@ def configured_language() -> str | None:
     """The ``language`` setting from config.toml (None = follow the OS)."""
     try:
         return _normalize(tomllib.loads(config_path().read_text("utf-8")).get("language"))
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return None
 
 
@@ -56,7 +55,6 @@ def detect() -> str:
 
 
 LANG = detect()
-_catalog: dict[str, str] | None = None
 
 
 def set_language(lang: str) -> None:
@@ -66,12 +64,5 @@ def set_language(lang: str) -> None:
 
 
 def tr(_text: str, /, **kw: object) -> str:
-    global _catalog
-    text = _text
-    if LANG == "en":
-        if _catalog is None:
-            from fern.locale.en import EN
-
-            _catalog = EN
-        text = _catalog.get(_text, _text)
+    text = EN.get(_text, _text) if LANG == "en" else _text
     return text.format(**kw) if kw else text

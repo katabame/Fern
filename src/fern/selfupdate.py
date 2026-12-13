@@ -4,8 +4,6 @@ Only the standalone binary (built with PyInstaller) replaces itself. When Fern r
 source (`uv tool install .`, `uv run fern`), it only says how to update.
 """
 
-from __future__ import annotations
-
 import hashlib
 import json
 import os
@@ -100,7 +98,7 @@ async def check(client: httpx.AsyncClient, force: bool = False) -> Release | Non
             if time.time() - cached["checked"] < CHECK_INTERVAL:
                 rel = Release(**cached["release"]) if cached.get("release") else None
                 return rel if rel and is_newer(rel) else None
-        except (OSError, ValueError, KeyError, TypeError):
+        except OSError, ValueError, KeyError, TypeError:
             pass
     rel = await latest_release(client)
     try:

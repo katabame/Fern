@@ -1,7 +1,5 @@
 """CurseForge Core API client (requires an API key)."""
 
-from __future__ import annotations
-
 from typing import Any
 
 import httpx
