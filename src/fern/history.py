@@ -1,11 +1,13 @@
 """Undo history: the environment as it was before each change Fern made.
 
 Each change is a folder in ``.fern/history/`` with the previous fern.toml and the files Fern
-managed at the time (the mod / plugin jars and the server's top-level files). Jars are
-hard-linked where the file system allows it, so a snapshot costs almost no space: Fern
-never writes into an existing jar, it downloads a new file and replaces the old one.
+managed at the time (the mods / plugins / packs and the server's top-level files). Downloaded
+files are hard-linked where the file system allows it, so a snapshot costs almost no space:
+Fern never writes into an existing download, it fetches a new file and replaces the old one.
+Only the server's other files (run.sh and the like, which installers may rewrite) are copied.
 """
 
+import filecmp
 import json
 import os
 import shutil
@@ -56,6 +58,20 @@ def managed_files(manifest: Manifest) -> list[str]:
     return sorted({p for p in paths if (root / p).is_file()})
 
 
+def _copied(manifest: Manifest) -> set[str]:
+    """Managed files that may be changed in place, so snapshots copy them instead of linking."""
+    s = manifest.server
+    return {f for f in (s.files or [s.filename]) if not f.endswith(".jar")} if s else set()
+
+
+def _inside(root: Path, rel: str) -> Path | None:
+    """``root / rel``, or None when ``rel`` would leave ``root`` (a snapshot not written by Fern)."""
+    p = Path(rel)
+    if p.is_absolute() or p.drive or ".." in p.parts or not p.parts:
+        return None
+    return root / p
+
+
 class History:
     def __init__(self, manifest: Manifest) -> None:
         self.manifest = manifest
@@ -72,8 +88,14 @@ class History:
         path = self.dir / f"{time.strftime('%Y%m%d-%H%M%S', time.localtime(ns // 10**9))}-{ns % 10**9:09d}"
         (path / FILES).mkdir(parents=True)
         files = managed_files(self.manifest)
+        copied = _copied(self.manifest)
+        made: set[Path] = set()
         for rel in files:
-            _place(root / rel, path / FILES / rel)
+            dest = path / FILES / rel
+            if dest.parent not in made:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                made.add(dest.parent)
+            _place(root / rel, dest, link=rel not in copied)
         if self.manifest.path.exists():
             shutil.copy2(self.manifest.path, path / MANIFEST_NAME)
         else:
@@ -114,7 +136,8 @@ class History:
                 continue  # half-written or foreign folder
             if (d / MANIFEST_NAME).is_file():
                 out.append(Snapshot(d, float(meta.get("time", 0)), list(meta.get("files", []))))
-        return sorted(out, key=lambda s: s.path.name, reverse=True)
+        # by the recorded time: folder names are local time, which can go back (DST)
+        return sorted(out, key=lambda s: (s.time, s.path.name), reverse=True)
 
     def entries(self) -> list[tuple[Snapshot, list[str]]]:
         """Each snapshot with what the change after it did, newest first."""
@@ -132,33 +155,41 @@ class History:
 
     # --- undoing ---------------------------------------------------------
 
-    def undo(self) -> UndoResult:
+    def undo(self, expected: Path | None = None) -> UndoResult:
         """Put the environment back as it was before the latest change, and forget that change."""
         snaps = self.snapshots()
         if not snaps:
             raise HistoryError(tr('元に戻せる変更がありません'))
         snap = snaps[0]
+        if expected is not None and snap.path != expected:
+            raise HistoryError(tr('確認のあとに別の変更があったため、元に戻しませんでした。もう一度確認してください'))
         before = snap.manifest()
         res = UndoResult(snap, describe(before, self.manifest))
         root = self.manifest.root
+        if any(_inside(root, rel) is None for rel in snap.files):
+            raise HistoryError(tr('{path} は Fern の記録ではないため使えません', path=snap.path))
         keep = set(snap.files)
 
-        # files the change added: renamed ones (toggle) get their old name back, new ones are
-        # set aside, not deleted
+        def set_aside(rel: str) -> None:
+            """Move a file out of the way into this undo's backup folder (never just deleted)."""
+            res.backup = res.backup or root / ".fern" / "backups" / f"{time.strftime('%Y%m%d-%H%M%S')}-undo"
+            dest = res.backup / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(root / rel, dest)
+            res.moved.append(rel)
+
+        # files the change added: renamed ones (toggle: the same file, hard-linked in the
+        # snapshot) get their old name back, the others are set aside
         for rel in managed_files(self.manifest):
             if rel not in keep:
                 renamed = next(
-                    (old for old in snap.files if not (root / old).exists() and _same(snap.path / FILES / old, root / rel)),
+                    (old for old in snap.files if not (root / old).exists() and _samefile(snap.path / FILES / old, root / rel)),
                     None,
                 )
                 if renamed:
                     (root / rel).rename(root / renamed)
-                    continue
-                res.backup = res.backup or root / ".fern" / "backups" / f"{time.strftime('%Y%m%d-%H%M%S')}-undo"
-                dest = res.backup / rel
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.move(root / rel, dest)
-                res.moved.append(rel)
+                else:
+                    set_aside(rel)
 
         for rel in snap.files:
             src, dest = snap.path / FILES / rel, root / rel
@@ -168,9 +199,8 @@ class History:
             if dest.exists():
                 if _same(src, dest):
                     continue
-                dest.unlink()
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            _place(src, dest)
+                set_aside(rel)
+            _place(src, dest)  # the snapshot goes away next, so even copies can be linked back
             res.restored += 1
 
         shutil.copy2(snap.path / MANIFEST_NAME, self.manifest.path)
@@ -180,10 +210,10 @@ class History:
         return res
 
 
-def _place(src: Path, dest: Path) -> None:
-    """Hard-link jars (never written in place), copy anything else."""
+def _place(src: Path, dest: Path, link: bool = True) -> None:
+    """Hard-link ``src`` to ``dest`` (or copy it, if asked to or links aren't possible there)."""
     dest.parent.mkdir(parents=True, exist_ok=True)
-    if src.suffix in (".jar", ".disabled"):
+    if link:
         try:
             os.link(src, dest)
             return
@@ -192,11 +222,17 @@ def _place(src: Path, dest: Path) -> None:
     shutil.copy2(src, dest)
 
 
-def _same(a: Path, b: Path) -> bool:
+def _samefile(a: Path, b: Path) -> bool:
     try:
-        if a.samefile(b):
-            return True
-        return a.stat().st_size == b.stat().st_size and a.read_bytes() == b.read_bytes()
+        return a.samefile(b)
+    except OSError:
+        return False
+
+
+def _same(a: Path, b: Path) -> bool:
+    """Same content (compared in chunks: packs can be hundreds of MB)."""
+    try:
+        return a.samefile(b) or filecmp.cmp(a, b, shallow=False)
     except OSError:
         return False
 

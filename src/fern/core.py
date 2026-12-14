@@ -120,6 +120,7 @@ class MigrationResult:
 
 UNAVAILABLE_ACTIONS = ("disable", "remove", "keep")
 CHANGELOG_LIMIT = 10  # versions shown at most, newest first
+FILE_LIST_TTL = 300  # seconds a file list is reused for versions / changelogs
 SERVER_BACKUP = "server"  # subfolder of a backup holding replaced server files
 
 
@@ -211,6 +212,8 @@ class Fern:
         self._project_lookups: dict[tuple[str, str], asyncio.Future[Project | None]] = {}
         self._sem = asyncio.Semaphore(8)
         self.history = History(manifest)
+        # newest file lists, for showing versions / changelogs right after a check
+        self._file_lists: dict[tuple[str, str, str, str], tuple[float, list[ModFile]]] = {}
         self._recording = 0  # nesting depth of changes being recorded (migrate -> execute)
 
     async def close(self) -> None:
@@ -435,9 +438,22 @@ class Fern:
         projects are plain "mod" projects.
         """
         mc, ld = minecraft or self.mc, self._files_loader(kind or project.kind, loader)
-        async with self._sem:
-            files = await self.src(project.source).list_files(project.id, mc, ld)
-        return self._choose(files)
+        return self._choose(await self._list_files(project, mc, ld))
+
+    async def _list_files(self, project: Project, mc: str, ld: str, fresh: bool = True) -> list[ModFile]:
+        """A project's files for a target, newest first.
+
+        Each list is kept for a few minutes: with ``fresh=False`` (versions and changelogs,
+        usually asked for right after an update check) a recent one is used instead of asking
+        again. Checks for updates always ask. Callers get copies, as they fill in ``project``.
+        """
+        key = (project.source, project.id, mc, ld)
+        hit = self._file_lists.get(key)
+        if fresh or not hit or time.monotonic() - hit[0] > FILE_LIST_TTL:
+            async with self._sem:
+                files = await self.src(project.source).list_files(project.id, mc, ld)
+            hit = self._file_lists[key] = (time.monotonic(), files)
+        return [dataclasses.replace(f) for f in hit[1]]
 
     def _choose(self, files: list[ModFile]) -> ModFile | None:
         """The file to install from a newest-first list: the newest release, unless prereleases are allowed."""
@@ -564,7 +580,7 @@ class Fern:
             except SourceError as e:
                 return str(e)
 
-        level = list(plan.changes)
+        level = [c for c in plan.changes if not c.entry_kind]  # packs don't pull in mods
         while level:
             needs = [(change, dep) for change in level for dep in change.file.dependencies if dep.required]
             found = await asyncio.gather(*(lookup(change, dep) for change, dep in needs))
@@ -662,8 +678,7 @@ class Fern:
         project = await self.project(mod.source, mod.project_id)
         if not project:
             raise FernError(tr('{name}: プロジェクトが見つかりません', name=mod.name))
-        async with self._sem:
-            files = await self.src(project.source).list_files(project.id, self.mc, self._files_loader(mod.kind))
+        files = await self._list_files(project, self.mc, self._files_loader(mod.kind), fresh=False)
         for f in files:
             f.project = project
         return mod, files
@@ -702,8 +717,7 @@ class Fern:
         project = await self.project(mod.source, mod.project_id)
         if not project:
             raise FernError(tr('{name}: プロジェクトが見つかりません', name=mod.name))
-        async with self._sem:
-            files = await self.src(project.source).list_files(project.id, self.mc, self._files_loader(mod.kind))
+        files = await self._list_files(project, self.mc, self._files_loader(mod.kind), fresh=False)
         target = target or self._choose(files)
         if target is None or target.version_id == mod.version_id:
             return mod, []
@@ -1113,6 +1127,13 @@ class Fern:
             raise FernError(tr('サーバー本体のファイルがありません (`fern sync` で再取得)'))
         return args, applied
 
+    def run_server(self, args: list[str]) -> int:
+        """Run the server in this terminal until it stops (`fern server start`); its exit code."""
+        try:
+            return server_sw.run_foreground(args, self.manifest.root)
+        except OSError as e:  # java or sh missing, not executable, …
+            raise FernError(tr('サーバーを起動できませんでした: {e}', e=e)) from None
+
     def needs_eula(self) -> bool:
         return bool(self.manifest.server) and server_sw.needs_eula(self.manifest.server, self.manifest.root)  # type: ignore[arg-type]
 
@@ -1226,10 +1247,14 @@ class Fern:
         """Write this environment as a Modrinth modpack (`fern export`)."""
         return await mrpack.export_pack(self, dest, version, include, progress)
 
-    def undo(self) -> UndoResult:
-        """Put the environment back as it was before the latest change (`fern undo`)."""
+    def undo(self, expected: Path | None = None) -> UndoResult:
+        """Put the environment back as it was before the latest change (`fern undo`).
+
+        ``expected``: the snapshot that was shown for confirmation; if another change came in
+        since, nothing is done.
+        """
         try:
-            res = self.history.undo()
+            res = self.history.undo(expected)
         except HistoryError as e:
             raise FernError(str(e)) from None
         self._projects.clear()
@@ -1279,7 +1304,7 @@ class Fern:
         if not jars:
             return res
         say(tr('{n} 個の未登録ファイルを照合中 (Modrinth)…', n=len(jars)))
-        sha1s = {p: await asyncio.to_thread(sha1_file, p) for p in jars}
+        sha1s = await _hash_all(sha1_file, jars)
         matched: dict[Path, ModFile] = {}
         try:
             by_hash = await self.mr.identify(list(sha1s.values()))
@@ -1289,7 +1314,7 @@ class Fern:
         rest = [p for p in jars if p not in matched and kinds[p] is None]  # packs: Modrinth only
         if rest and self.use_curseforge:
             say(tr('{n} 個を CurseForge で照合中…', n=len(rest)))
-            fps = {p: await asyncio.to_thread(curseforge_fingerprint, p) for p in rest}
+            fps = await _hash_all(curseforge_fingerprint, rest)
             try:
                 by_fp = await self.cf.identify(list(fps.values()))
                 matched |= {p: by_fp[fp] for p, fp in fps.items() if fp in by_fp}
@@ -1299,7 +1324,7 @@ class Fern:
         sha256s: dict[Path, str] = {}
         if rest and self.use_hangar:
             say(tr('{n} 個を Hangar で照合中…', n=len(rest)))
-            sha256s = {p: await asyncio.to_thread(sha256_file, p) for p in rest}
+            sha256s = await _hash_all(sha256_file, rest)
             try:
                 by_sha256 = await self.hg.identify(list(sha256s.values()), self.loader)
                 matched |= {p: by_sha256[h] for p, h in sha256s.items() if h in by_sha256}
@@ -1399,6 +1424,11 @@ def split_filters(text: str) -> Filters:
             words.append(w)
     f.query = " ".join(words)
     return f
+
+
+async def _hash_all[T](fn: Callable[[Path], T], paths: list[Path]) -> dict[Path, T]:
+    """``fn`` over every file, in threads (hashlib and file reads let other threads run)."""
+    return dict(zip(paths, await asyncio.gather(*(asyncio.to_thread(fn, p) for p in paths)), strict=True))
 
 
 def _norm(s: str) -> str:

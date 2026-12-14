@@ -19,7 +19,7 @@ from fern import server as server_sw
 from fern.core import Fern, FernError, ScanResult
 from fern.hashing import sha1_file, sha512_file
 from fern.i18n import tr
-from fern.manifest import InstalledMod
+from fern.manifest import MANIFEST_NAME, InstalledMod
 from fern.models import is_plugin_loader
 from fern.sources import SourceError
 
@@ -100,6 +100,16 @@ def _safe(root: Path, rel: str) -> Path | None:
     return root.joinpath(*p.parts)
 
 
+def _target(root: Path, rel: str) -> Path | None:
+    """Where a pack may write ``rel``: inside the setup, but never fern.toml or Fern's own .fern/
+    (a pack must not rewrite the manifest or plant undo history)."""
+    dest = _safe(root, rel)
+    if dest is None:
+        return None
+    first = PurePosixPath(rel.replace("\\", "/")).parts[0].lower()  # case-insensitive file systems
+    return None if first == ".fern" or first == MANIFEST_NAME else dest
+
+
 async def import_pack(fern: Fern, pack: Path, progress=None) -> ImportResult:
     """Download the pack's files into the environment, copy its overrides, then register what
     Fern can manage (mods, resource packs, shaders) as `fern scan` does."""
@@ -113,12 +123,21 @@ async def import_pack(fern: Fern, pack: Path, progress=None) -> ImportResult:
     res = ImportResult()
     side = fern.side
     sem = asyncio.Semaphore(4)
+    backup = root / ".fern" / "backups" / f"{time.strftime('%Y%m%d-%H%M%S')}-import"
+
+    def set_aside(dest: Path) -> Path:
+        """Move a file the pack replaces into the import's backup folder."""
+        res.backup = backup
+        kept = backup / dest.relative_to(root)
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(dest, kept)
+        return kept
 
     async def fetch(entry: dict) -> None:
         rel = entry.get("path", "")
-        dest = _safe(root, rel)
+        dest = _target(root, rel)
         if dest is None:
-            res.errors.append(tr('{path}: 環境の外を指すため無視しました', path=rel))
+            res.errors.append(tr('{path}: 環境の外か Fern 自身のファイルを指すため無視しました', path=rel))
             return
         env = entry.get("env") or {}
         if side and env.get(side) == "unsupported":
@@ -126,11 +145,14 @@ async def import_pack(fern: Fern, pack: Path, progress=None) -> ImportResult:
             return
         hashes = entry.get("hashes") or {}
         sha1 = hashes.get("sha1")
-        if dest.exists() and sha1 and await asyncio.to_thread(sha1_file, dest) == sha1:
-            return  # already there
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        last: Exception | None = None
         async with sem:
+            kept = None
+            if dest.exists():
+                if sha1 and await asyncio.to_thread(sha1_file, dest) == sha1:
+                    return  # already there
+                kept = set_aside(dest)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            last: Exception | None = None
             say(f"↓ {rel}")
             for url in entry.get("downloads") or []:
                 try:
@@ -139,36 +161,37 @@ async def import_pack(fern: Fern, pack: Path, progress=None) -> ImportResult:
                     return
                 except (FernError, SourceError) as e:  # try the next mirror
                     last = e
+            if kept:
+                shutil.move(kept, dest)  # nothing replaced it: put it back
         res.errors.append(f"{rel}: {last or tr('ダウンロード先がありません')}")
 
     await asyncio.gather(*(fetch(e) for e in info.files))
 
-    prefixes = ["overrides/", "server-overrides/" if side == "server" else "client-overrides/"]
-    stamp = time.strftime("%Y%m%d-%H%M%S")
-    with zipfile.ZipFile(pack) as z:
-        for item in z.infolist():
-            prefix = next((p for p in prefixes if item.filename.startswith(p)), None)
-            if prefix is None or item.is_dir():
-                continue
-            rel = item.filename[len(prefix):]
-            dest = _safe(root, rel)
-            if dest is None:
-                res.errors.append(tr('{path}: 環境の外を指すため無視しました', path=item.filename))
-                continue
-            if dest.exists():
-                res.backup = res.backup or root / ".fern" / "backups" / f"{stamp}-import"
-                (res.backup / rel).parent.mkdir(parents=True, exist_ok=True)
-                shutil.move(dest, res.backup / rel)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            with z.open(item) as src, dest.open("wb") as out:
-                shutil.copyfileobj(src, out)
-            res.overrides += 1
+    def copy_overrides() -> None:
+        prefixes = ["overrides/", "server-overrides/" if side == "server" else "client-overrides/"]
+        with zipfile.ZipFile(pack) as z:
+            for item in z.infolist():
+                prefix = next((p for p in prefixes if item.filename.startswith(p)), None)
+                if prefix is None or item.is_dir():
+                    continue
+                dest = _target(root, item.filename[len(prefix):])
+                if dest is None:
+                    res.errors.append(tr('{path}: 環境の外か Fern 自身のファイルを指すため無視しました', path=item.filename))
+                    continue
+                if dest.exists():
+                    set_aside(dest)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                with z.open(item) as src, dest.open("wb") as out:
+                    shutil.copyfileobj(src, out)
+                res.overrides += 1
+
+    await asyncio.to_thread(copy_overrides)  # big packs carry hundreds of files: keep the TUI responsive
 
     if not fern.manifest.datapacks_dir:
         # data packs in the pack: register them from where it puts them
         for entry in info.files:
             parts = PurePosixPath(entry.get("path", "")).parts
-            if "datapacks" in parts[:-1] and _safe(root, entry["path"]):
+            if "datapacks" in parts[:-1] and _target(root, entry["path"]):
                 fern.manifest.datapacks_dir = "/".join(parts[: parts.index("datapacks") + 1])
                 break
     res.scan = await fern.scan(progress)
@@ -203,8 +226,8 @@ async def export_pack(
         raise PackError(tr('.mrpack にできるのは Fabric / Quilt / Forge / NeoForge の環境だけです'))
     root = manifest.root
     res = ExportResult(dest)
-    files: list[dict] = []
     overrides: dict[str, Path] = {}
+    hosted: list[tuple[InstalledMod, Path, str]] = []
     for m in sorted(manifest.mods, key=lambda m: m.name.lower()):
         path = manifest.path_of(m)
         if m.disabled:
@@ -215,16 +238,19 @@ async def export_pack(
             continue
         rel = f"{manifest.dir_name(m.kind)}/{m.filename}"
         if m.url and urlparse(m.url).hostname in ALLOWED_HOSTS:
-            say(f"# {m.filename}")
-            sha1 = m.sha1 or await asyncio.to_thread(sha1_file, path)
-            files.append({
-                "path": rel,
-                "hashes": {"sha1": sha1, "sha512": await asyncio.to_thread(sha512_file, path)},
-                "downloads": [m.url],
-                "fileSize": path.stat().st_size,
-            })
+            hosted.append((m, path, rel))
         else:
             overrides[f"overrides/{rel}"] = path
+
+    async def entry(m: InstalledMod, path: Path, rel: str) -> dict:
+        say(f"# {m.filename}")
+        sha1, sha512 = await asyncio.gather(
+            asyncio.to_thread(sha1_file, path) if not m.sha1 else asyncio.sleep(0, m.sha1),
+            asyncio.to_thread(sha512_file, path),
+        )
+        return {"path": rel, "hashes": {"sha1": sha1, "sha512": sha512}, "downloads": [m.url], "fileSize": path.stat().st_size}
+
+    files = list(await asyncio.gather(*(entry(*h) for h in hosted)))  # hashed in threads, in parallel
     for inc in include or []:
         base = _safe(root, inc)
         if base is None or not base.exists():
@@ -240,12 +266,18 @@ async def export_pack(
         "files": files,
         "dependencies": {"minecraft": fern.mc, LOADER_KEYS[fern.loader]: await loader_version(fern)},
     }
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_name(f".{dest.name}.part")
-    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr(INDEX, json.dumps(index, indent=2, ensure_ascii=False))
-        for arc, path in overrides.items():
-            z.write(path, arc)
-    tmp.replace(dest)
+    def write() -> None:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_name(f".{dest.name}.part")
+        try:
+            with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+                z.writestr(INDEX, json.dumps(index, indent=2, ensure_ascii=False))
+                for arc, path in overrides.items():
+                    z.write(path, arc)
+            tmp.replace(dest)
+        finally:
+            tmp.unlink(missing_ok=True)  # left over only when writing failed
+
+    await asyncio.to_thread(write)
     res.files, res.overrides = len(files), len(overrides)
     return res

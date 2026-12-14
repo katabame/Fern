@@ -332,3 +332,15 @@ def test_proxies_need_no_eula(tmp_path):
     install = ServerInstall("velocity", "3.4.0", "1", "u", "velocity.jar")
     assert not server_sw.needs_eula(install, tmp_path)
     assert server_sw.start_args(install, tmp_path, "java")[0] == ["java", "-jar", "velocity.jar"]
+
+
+async def test_start_reports_a_missing_program(tmp_path, monkeypatch):
+    fern = await make(tmp_path, "paper")
+
+    def missing(args, cwd):
+        raise FileNotFoundError(2, "No such file or directory", args[0])
+
+    monkeypatch.setattr(server_sw, "run_foreground", missing)
+    with pytest.raises(FernError, match="起動できませんでした"):
+        fern.run_server(["/nope/java", "-jar", "x.jar"])
+    await fern.close()

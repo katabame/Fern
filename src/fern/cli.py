@@ -7,7 +7,7 @@ from pathlib import Path
 from rich.console import Console
 
 from fern import __version__
-from fern.completion import DIRS, INSTALLED, SHELLS
+from fern.completion import DIRS, FILES, INSTALLED, SHELLS
 from fern.config import Config
 
 # Loaded on first use, so `fern --help` or `fern config` doesn't pay for httpx,
@@ -213,7 +213,7 @@ async def _server(fern: Fern, args: argparse.Namespace) -> int:
         if (args.memory or fern.config.server_memory) and not applied:
             console.print(tr('[yellow]![/] {software} のメモリは user_jvm_args.txt で設定します (-Xmx4G など)', software=current.software))
         console.print(tr('起動: [cyan]{command}[/]  [dim](停止は stop または Ctrl+C)[/]', command=" ".join(argv)))
-        code = server_sw.run_foreground(argv, fern.manifest.root)
+        code = fern.run_server(argv)
         console.print(tr('[dim]サーバーが終了しました (終了コード {code})[/]', code=code))
         return code
 
@@ -455,12 +455,20 @@ async def run(args: argparse.Namespace) -> int:
                 if not targets:
                     console.print(tr('[green]✓[/] すべて最新です'))
                     return 0
-            for i, (mod, files) in enumerate(await asyncio.gather(*(fern.changelog(k, t) for k, t in targets))):
+            results = await asyncio.gather(*(fern.changelog(k, t) for k, t in targets), return_exceptions=True)
+            failed = 0
+            for i, result in enumerate(results):
                 if i:
                     console.rule(style="dim")
-                for r in views.changelog_renderables(mod, files):
+                if isinstance(result, (FernError, SourceError)):
+                    err.print(f"[yellow]![/] {result}")  # one mod failing shouldn't hide the others
+                    failed += 1
+                    continue
+                if isinstance(result, BaseException):
+                    raise result
+                for r in views.changelog_renderables(*result):
                     console.print(r)
-            return 0
+            return 1 if failed else 0
 
         if cmd == "why":
             mod, chains = fern.why(args.mod)
@@ -513,7 +521,7 @@ async def run(args: argparse.Namespace) -> int:
                 console.print(line)
             if not args.yes and not Confirm.ask(tr('この変更を元に戻しますか?'), default=True):
                 return 1
-            for line in views.undo_result_lines(fern.undo()):
+            for line in views.undo_result_lines(fern.undo(expected=entries[0][0].path)):
                 console.print(line)
             return 0
 
@@ -625,15 +633,15 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--accept-eula", action="store_true", help=tr('start: Minecraft の EULA に同意して起動'))
 
     s = sub.add_parser("import", help=tr('Modrinth のモッドパック (.mrpack) を取り込む (環境がなければ作成)'))
-    s.add_argument("pack")
+    s.add_argument("pack").complete = FILES
     s.add_argument("--side", choices=list(SIDES), help=tr('新しく作る環境の種類 (client / server)'))
     s.add_argument("-y", "--yes", action="store_true")
 
     s = sub.add_parser("export", help=tr('この環境を Modrinth のモッドパック (.mrpack) に書き出す'))
-    s.add_argument("-o", "--output", help=tr('出力先 (既定: <名前>-<版>.mrpack)'))
+    s.add_argument("-o", "--output", help=tr('出力先 (既定: <名前>-<版>.mrpack)')).complete = FILES
     s.add_argument("--pack-version", default="1.0.0", help=tr('パックの版 (既定: 1.0.0)'))
     s.add_argument("-i", "--include", action="append", default=[], metavar="PATH",
-                   help=tr('一緒に同梱するファイル・フォルダ (例: config。複数指定可)')).complete = DIRS
+                   help=tr('一緒に同梱するファイル・フォルダ (例: config。複数指定可)')).complete = FILES
 
     s = sub.add_parser("undo", help=tr('直前の変更を元に戻す'))
     s.add_argument("--list", action="store_true", help=tr('元に戻せる変更の一覧'))

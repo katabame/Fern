@@ -838,3 +838,120 @@ async def test_mrpack_rejects_paths_outside_the_setup(fern):
     assert len(res.errors) == 2 and res.downloaded == 0
     assert not (fern.manifest.root.parent / "escape.jar").exists()
     assert not (fern.manifest.root.parent.parent / "escape.txt").exists()
+
+
+# ------------------------------------------------------------ review fixes
+
+
+async def test_pack_updates_never_pull_in_mods(fern):
+    assert not await fern.execute(await fern.plan_install(["glow"]))
+    newer = mr_version("HHHH", "h2", "2.0", b"shader-2", loaders=("iris",), deps=["DDDD"], date="2026-03-01")
+    MR_VERSIONS["HHHH"].insert(0, newer)
+    try:
+        plan = await fern.plan_updates()
+    finally:
+        MR_VERSIONS["HHHH"].remove(newer)
+    assert [(c.project.slug, c.file.version) for c in plan.changes] == [("glow", "2.0")]
+
+
+async def test_versions_and_changelog_reuse_the_list_from_a_check(fern):
+    assert not await fern.execute(await fern.plan_install(["alpha"]))
+    assert not await fern.execute(await fern.plan_switch("alpha", "0.95", pin=False))
+    lists = lambda: [r for r in REQUESTS if r.url.path == "/v2/project/AAAA/version"]  # noqa: E731
+    REQUESTS.clear()
+    assert (await fern.plan_updates(["alpha"])).changes
+    assert len(lists()) == 1  # a check always asks
+    _, files = await fern.changelog("alpha")
+    await fern.mod_versions("alpha")
+    assert len(lists()) == 1 and [f.version for f in files] == ["1.0"]
+    await fern.plan_updates(["alpha"])
+    assert len(lists()) == 2
+
+
+def _pack_entry(root, name: str, data: bytes) -> InstalledMod:
+    (root / "resourcepacks").mkdir(exist_ok=True)
+    (root / "resourcepacks" / name).write_bytes(data)
+    return InstalledMod(name, name, "modrinth", name, "v", "1", name, kind="resourcepack")
+
+
+async def test_snapshots_link_packs_instead_of_copying(fern):
+    root = fern.manifest.root
+    fern.manifest.mods = [_pack_entry(root, "big.zip", b"x" * 1000)]
+    fern.manifest.save()
+    snap = fern.history.record()
+    assert (snap.path / "files" / "resourcepacks" / "big.zip").samefile(root / "resourcepacks" / "big.zip")
+
+
+async def test_snapshots_are_ordered_by_recorded_time(fern):
+    fern.manifest.save()
+    first = fern.history.record()
+    second = fern.history.record()
+    # local clocks can go back (DST): the folder name of the newer one sorts first
+    renamed = second.path.with_name("00000000-000000-000000000")
+    second.path.rename(renamed)
+    assert [s.path for s in fern.history.snapshots()] == [renamed, first.path]
+
+
+async def test_undo_sets_aside_a_file_it_replaces(fern):
+    assert not await fern.execute(await fern.plan_install(["alpha"]))
+    fern.set_pinned("alpha", True)
+    jar = fern.manifest.mods_path / "AAAA-1.0.jar"
+    jar.unlink()
+    jar.write_bytes(b"edited by hand")  # a different file under the same name
+    res = fern.undo()
+    assert jar.read_bytes() == JAR_A
+    assert (res.backup / "mods" / "AAAA-1.0.jar").read_bytes() == b"edited by hand"
+
+
+async def test_undo_refuses_snapshots_pointing_outside(fern):
+    fern.manifest.save()
+    snap = fern.history.record()
+    (snap.path / "meta.json").write_text(json.dumps({"time": snap.time + 1, "files": ["../outside.jar"]}))
+    with pytest.raises(FernError):
+        fern.undo()
+    assert not (fern.manifest.root.parent / "outside.jar").exists()
+
+
+async def test_undo_only_the_confirmed_change(fern):
+    assert not await fern.execute(await fern.plan_install(["alpha"]))
+    shown = fern.history.snapshots()[0].path
+    fern.toggle("alpha")  # came in after the confirmation
+    with pytest.raises(FernError):
+        fern.undo(expected=shown)
+    assert fern.manifest.find("alpha").disabled
+
+
+async def test_mrpack_cannot_touch_fern_files(fern):
+    import zipfile
+
+    fern.manifest.save()
+    before = fern.manifest.path.read_bytes()
+    pack = fern.manifest.root / "evil.mrpack"
+    with zipfile.ZipFile(pack, "w") as z:
+        z.writestr("modrinth.index.json", json.dumps({
+            "game": "minecraft", "dependencies": {"minecraft": "1.21.1", "fabric-loader": "0.16.9"},
+            "files": [{"path": ".FERN/history/x/meta.json", "hashes": {"sha1": sha(JAR_A)},
+                       "downloads": ["https://cdn.modrinth.com/AAAA/a1.jar"]}],
+        }))
+        z.writestr("overrides/fern.toml", "[environment]\nminecraft = '1.0'\nloader = 'forge'\n")
+        z.writestr("overrides/.fern/history/1/meta.json", "{}")
+    res = await fern.import_mrpack(pack)
+    assert len(res.errors) == 3 and res.downloaded == res.overrides == 0
+    assert fern.manifest.path.read_bytes() == before
+    assert not (fern.manifest.root / ".fern" / "history" / "1").exists()
+
+
+async def test_mrpack_download_sets_aside_the_file_it_replaces(fern):
+    import zipfile
+
+    (fern.manifest.mods_path / "AAAA-1.0.jar").write_bytes(b"older copy")
+    pack = fern.manifest.root / "p.mrpack"
+    with zipfile.ZipFile(pack, "w") as z:
+        z.writestr("modrinth.index.json", json.dumps({
+            "game": "minecraft", "dependencies": {"minecraft": "1.21.1", "fabric-loader": "0.16.9"},
+            "files": [{"path": "mods/AAAA-1.0.jar", "hashes": {"sha1": sha(JAR_A)},
+                       "downloads": ["https://cdn.modrinth.com/AAAA/a1.jar"]}],
+        }))
+    res = await fern.import_mrpack(pack)
+    assert res.downloaded == 1 and (fern.manifest.mods_path / "AAAA-1.0.jar").read_bytes() == JAR_A
+    assert (res.backup / "mods" / "AAAA-1.0.jar").read_bytes() == b"older copy"

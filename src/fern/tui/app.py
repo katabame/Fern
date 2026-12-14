@@ -11,7 +11,8 @@ from rich.text import Text
 from textual import on, work
 from textual.app import App, ComposeResult, SuspendNotSupported, SystemCommand
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.containers import Horizontal, VerticalScroll
+from textual.css.query import NoMatches
 from textual.events import Key
 from textual.screen import Screen
 from textual.theme import ThemeProvider
@@ -313,7 +314,10 @@ class FernApp(App):
         if self.busy:
             label = next(reversed(self.busy.values()))
             t.append("  │  ", "dim").append(f"{SPINNER[self._spin]} {label}", "yellow")
-        self.query_one("#topbar", Static).update(t)
+        try:
+            self.query_one("#topbar", Static).update(t)
+        except NoMatches:  # a worker finishing while the app shuts down
+            pass
 
     def log_line(self, msg: str) -> None:
         self.query_one("#log", RichLog).write(f"[dim]{time.strftime('%H:%M:%S')}[/] {msg}")
@@ -765,7 +769,17 @@ class FernApp(App):
         for line in views.why_lines(mod, chains, needs):
             self.log_line(line)
 
+    def _busy_with_op(self) -> bool:
+        """Quick changes (pin, toggle) wait for a running install / update / migration: they would
+        rewrite fern.toml under it, and end up in its undo step."""
+        if self.op_lock.locked():
+            self.log_line(tr('[yellow]![/] 処理中です。終わってからもう一度操作してください'))
+            return True
+        return False
+
     def _safe(self, fn, ok: str) -> None:
+        if self._busy_with_op():
+            return
         try:
             fn()
             self.log_line(ok)
@@ -973,10 +987,13 @@ class FernApp(App):
                     if (memory or fern.config.server_memory) and not applied:
                         print(tr('! {software} のメモリは user_jvm_args.txt で設定します (-Xmx4G など)', software=fern.manifest.server.software))
                     print(tr('起動: {command}  (停止は stop または Ctrl+C)', command=command), flush=True)
-                    code = server_sw.run_foreground(argv, fern.manifest.root)
+                    code = fern.run_server(argv)
                     input(tr('\nサーバーが終了しました (終了コード {code})。Enter で Fern に戻ります', code=code))
             except SuspendNotSupported:
                 self.log_line(tr('[yellow]![/] この端末では TUI から起動できません。CLI で実行してください: [cyan]fern server start[/]'))
+                return
+            except FernError as e:
+                self.log_line(f"[red]✗[/] {e}")
                 return
         self.log_line(tr('[dim]サーバーが終了しました (終了コード {code})[/]', code=code))
 
@@ -994,7 +1011,7 @@ class FernApp(App):
             return
         async with self.op_lock:
             try:
-                res = self.fern.undo()
+                res = self.fern.undo(expected=snap.path)
             except FernError as e:
                 self.log_line(f"[yellow]![/] {e}")
                 return
@@ -1453,6 +1470,8 @@ class FernApp(App):
         if self._server_row_only(tr('サーバー本体は固定できません')):
             return
         if self._table_focused() and self.view == "installed" and (m := self.selected_mod()) and self.fern:
+            if self._busy_with_op():
+                return
             self.fern.set_pinned(m.project_id, not m.pinned)
             self.log_line(tr('{x}: {name}', x=tr('📌 固定') if m.pinned else tr('固定解除'), name=m.name))
             self.refresh_installed()
@@ -1461,6 +1480,8 @@ class FernApp(App):
         if self._server_row_only(tr('サーバー本体は無効化できません')):
             return
         if self._table_focused() and self.view == "installed" and (m := self.selected_mod()) and self.fern:
+            if self._busy_with_op():
+                return
             self.fern.toggle(m.project_id)
             self.log_line(tr('{x}: {name}', x=tr('[red]無効[/]') if m.disabled else tr('[green]有効[/]'), name=m.name))
             self.refresh_installed()

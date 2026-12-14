@@ -1003,8 +1003,6 @@ EN: dict[str, str] = {
         '{path} has no {index} (not a .mrpack)',
     '{path} を読み込めません: {e}':
         "Can't read {path}: {e}",
-    '{path}: 環境の外を指すため無視しました':
-        '{path}: ignored, as it points outside the setup',
     'ファイルがありません (`fern sync` で再取得)':
         'file missing (fetch it again with `fern sync`)',
     'ダウンロード先がありません':
@@ -1023,4 +1021,14 @@ EN: dict[str, str] = {
         '[yellow]Usage:[/] /import <file.mrpack>',
     'server-memory は 4G や 2048M のように指定します (none で Java の既定)':
         "server-memory takes a size like 4G or 2048M (none: Java's default)",
+    'サーバーを起動できませんでした: {e}':
+        "Couldn't start the server: {e}",
+    '{path} は Fern の記録ではないため使えません':
+        "{path} wasn't recorded by Fern, so it can't be used",
+    '{path}: 環境の外か Fern 自身のファイルを指すため無視しました':
+        "{path}: ignored, as it points outside the setup or at Fern's own files",
+    '[yellow]![/] 処理中です。終わってからもう一度操作してください':
+        "[yellow]![/] Busy. Try again once it's done",
+    '確認のあとに別の変更があったため、元に戻しませんでした。もう一度確認してください':
+        'Another change came in after you confirmed, so nothing was undone. Check again',
 }

@@ -7,7 +7,7 @@ fern.toml (the ``slug = "..."`` lines), found the way Fern finds it: from ``-C D
 or the current folder, then upwards.
 
 Arguments are tagged for completion with ``complete=`` on their argparse action:
-``DIRS`` for folders, ``INSTALLED`` for installed mods.
+``DIRS`` for folders, ``FILES`` for files and folders, ``INSTALLED`` for installed mods.
 """
 
 import argparse
@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 
 SHELLS = ("bash", "zsh", "fish", "powershell")
 DIRS = "@dir"
+FILES = "@file"
 INSTALLED = "@installed"
 
 
@@ -204,6 +205,8 @@ _fern() {
   case "$cands" in
     @dir) compopt -o filenames 2>/dev/null
           COMPREPLY=($(compgen -d -- "$cur")) ;;
+    @file) compopt -o filenames 2>/dev/null
+           COMPREPLY=($(compgen -f -- "$cur")) ;;
     @installed) COMPREPLY=($(compgen -W "$(_fern_installed "$dir")" -- "$cur")) ;;
     *) COMPREPLY=($(compgen -W "$cands" -- "$cur")) ;;
   esac
@@ -249,6 +252,7 @@ _fern() {{
   cands=$(_fern_candidates "$cur")
   case "$cands" in
     @dir) _files -/ ;;
+    @file) _files ;;
     @installed) compadd -- ${{(f)"$(_fern_installed "$dir")"}} ;;
     ?*) compadd -- ${{=cands}} ;;
   esac
@@ -357,6 +361,8 @@ def fish(top: list[Option], commands: list[Command]) -> str:
         "        set -l values (__fern_value \"$cmd\" $expect)",
         "        if test \"$values\" = @dir",
         "            __fish_complete_directories $cur",
+        "        else if test \"$values\" = @file",
+        "            __fish_complete_path $cur",
         "        else",
         "            printf '%s\\n' $values",
         "        end",
@@ -368,6 +374,8 @@ def fish(top: list[Option], commands: list[Command]) -> str:
         "        set -l values (__fern_positional $cmd $npos)",
         "        if test \"$values\" = @installed",
         "            __fern_installed $dir",
+        "        else if test \"$values\" = @file",
+        "            __fish_complete_path $cur",
         "        else",
         "            printf '%s\\n' $values",
         "        end",
@@ -465,6 +473,7 @@ Register-ArgumentCompleter -Native -CommandName 'fern', 'fern.exe' -ScriptBlock 
             }
             return
         }
+        if ($expect.Values -contains '@file') { return }  # PowerShell's own path completion
         $out = $expect.Values | ForEach-Object { @{ Text = $_; Help = $_ } }
     } elseif ($wordToComplete -like '-*') {
         $opts = if ($cmd) { $cmd.Options } else { $script:FernTop }
@@ -476,6 +485,7 @@ Register-ArgumentCompleter -Native -CommandName 'fern', 'fern.exe' -ScriptBlock 
         if ($npos -lt $cmd.Positionals.Count) { $p = $cmd.Positionals[$npos] }
         elseif ($cmd.Positionals.Count -and $cmd.Positionals[-1].Repeat) { $p = $cmd.Positionals[-1] }
         if ($p) {
+            if ($p.Values -contains '@file') { return }  # PowerShell's own path completion
             $values = if ($p.Values -contains '@installed') { @(Get-FernInstalled $dir) } else { $p.Values }
             $out = $values | ForEach-Object { @{ Text = $_; Help = $_ } }
         }

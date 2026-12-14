@@ -105,3 +105,18 @@ def test_bash_completes_folders(tmp_path):
     driver = 'source "$1"; COMP_WORDS=(fern -C mo); COMP_CWORD=2; _fern; printf "%s\\n" "${COMPREPLY[@]}"'
     out = subprocess.run(["bash", "-c", driver, "bash", str(path)], cwd=tmp_path, capture_output=True, text=True, check=True)
     assert out.stdout.split() == ["modpacks"]
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize("words", [["fern", "import", "pa"], ["fern", "export", "-o", "pa"], ["fern", "export", "-i", "pa"]])
+def test_bash_completes_files(tmp_path, words):
+    (tmp_path / "pack.mrpack").write_text("x")
+    (tmp_path / "packs").mkdir()
+    path = tmp_path / "fern.bash"
+    path.write_text(script("bash", build_parser()), "utf-8")
+    driver = (
+        f'source "$1"; COMP_WORDS=({" ".join(words)}); COMP_CWORD={len(words) - 1}; _fern; '
+        'printf "%s\\n" "${COMPREPLY[@]}"'
+    )
+    out = subprocess.run(["bash", "-c", driver, "bash", str(path)], cwd=tmp_path, capture_output=True, text=True, check=True)
+    assert sorted(out.stdout.split()) == ["pack.mrpack", "packs"]
